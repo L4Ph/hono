@@ -106,6 +106,76 @@ A `*` at the end of a segment is a wildcard in every router, and it may match no
 
 TrieRouter and PatternRouter did not match `/x*/y` to `/xz/y` before. In RegExpRouter, `/x*/y` and `/x/*` can not be registered together and throw `UnsupportedPathError`, so SmartRouter falls back to TrieRouter.
 
+### Hooks and the React compatibility layer are removed from `hono/jsx` and `hono/jsx/dom`
+
+`hono/jsx` is no longer an alternative to React. A stateful component keeps its state in variables, and renders again by itself with `handle.update()`. Experimental.
+
+```tsx
+import type { Handle } from 'hono/jsx'
+
+// A component that takes a handle as the second argument and returns a function is stateful.
+// The component runs once, and the returned function runs at every render.
+const Counter = (props: { initial: number }, handle: Handle) => {
+  let count = props.initial
+  return () => (
+    <button
+      onClick={() => {
+        count++
+        handle.update()
+      }}
+    >
+      {count}
+    </button>
+  )
+}
+```
+
+`handle.update()` batches the calls in the same tick, and resolves after the commit. `handle.queueTask(fn)` runs `fn` after the next commit. `handle.signal` is aborted when the component is unmounted. On the server, a stateful component runs once and the handle does nothing. A component that is not stateful is not changed.
+
+| Removed                                                                                                                                                                           | Instead                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `useState`, `useReducer`                                                                                                                                                          | a variable, and `handle.update()`                                                                 |
+| `useEffect`, `useLayoutEffect`, `useInsertionEffect`                                                                                                                              | `handle.queueTask()`, a `ref` callback, and `handle.signal` for the clean-up                      |
+| `useRef`, `createRef`, `forwardRef`, `useImperativeHandle`                                                                                                                        | a variable, or a `ref` callback                                                                   |
+| `useMemo`, `useCallback`, `memo`, `useId`, `useDebugValue`, `useSyncExternalStore`                                                                                                | a variable                                                                                        |
+| `useTransition`, `useDeferredValue`, `useViewTransition`, `startTransition`, `startViewTransition`, `useFormStatus`, `useActionState`, `useOptimistic`, `use()`                   | none                                                                                              |
+| `cloneElement`, `Children`, `isValidElement`, `StrictMode`, `version`, the default export, `createElement`                                                                        | `jsx()` and `Fragment`                                                                            |
+| `hono/jsx/dom/client`, `hono/jsx/dom/server`                                                                                                                                      | `render()` of `hono/jsx/dom`                                                                      |
+| `Suspense` of `hono/jsx/dom`                                                                                                                                                      | none. `Suspense` of `hono/jsx` streams on the server, and does not take a thrown promise any more |
+| `createContext`, `useContext`, `Provider`                                                                                                                                         | none                                                                                              |
+| `useRequestContext()` of `hono/jsx-renderer`                                                                                                                                      | `getRequestContext()`                                                                             |
+| `action` and `formAction` that are functions, and `<title>`, `<meta>`, `<link>`, `<script>` and `<style>` that are moved into the head on the client. The server still moves them | `onSubmit`. `<title>` etc. are ordinary elements on the client                                    |
+
+A library that needs `react` or `react-dom` does not run on `hono/jsx` any more.
+
+`hono/jsx/frame` and `hono/jsx/dom/frame` are added. They render a part of a page by another route, and the server routes every URL.
+
+```tsx
+import { Hono } from 'hono'
+import { jsxRenderer } from 'hono/jsx-renderer'
+import { Frame, frame } from 'hono/jsx/frame'
+
+const app = new Hono()
+app.use(frame(app))
+app.use(
+  jsxRenderer(({ children }) => (
+    <html>
+      <body>{children}</body>
+    </html>
+  ))
+)
+
+// The route of the frame. It has no layout for a request that has the `X-Hono-Frame` header.
+app.get('/items', (c) => c.render(<ul>...</ul>))
+// The server renders `/items` in the page, and the link changes only the frame.
+app.get('/', (c) => c.render(<Frame name='items' src='/items?page=1' />))
+```
+
+```html
+<!-- in the browser: import 'hono/jsx/dom/frame' -->
+<a href="/?page=2" data-hono-src="/items?page=2" data-hono-target="items">next</a>
+```
+
 ### Runtime adapters moved to `@hono/*` packages
 
 The runtime adapters under `hono/<runtime>` are no longer bundled with `hono`. Install the corresponding package and import from it.
