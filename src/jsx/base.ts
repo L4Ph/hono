@@ -13,6 +13,7 @@ import type { Context } from './context'
 import { domRenderers } from './intrinsic-element/common'
 import * as intrinsicElementTags from './intrinsic-element/components'
 import type { JSX as HonoJSX } from './intrinsic-elements'
+import type { Handle } from './types'
 import {
   isValidAttributeName,
   isValidTagName,
@@ -38,7 +39,13 @@ export type DOMAttributes = HonoJSX.HTMLAttributes
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export namespace JSX {
   export type Element = HtmlEscapedString | Promise<HtmlEscapedString>
-  export type ElementType = string | ((props: never) => FunctionComponentResult)
+  // a stateful component takes a handle and returns the function that renders it
+  export type ElementType =
+    | string
+    | ((
+        props: never,
+        handle: never
+      ) => FunctionComponentResult | ((props: never) => FunctionComponentResult))
   export interface ElementChildrenAttribute {
     children: Child
   }
@@ -312,6 +319,13 @@ export class JSXNode implements HtmlEscaped {
   }
 }
 
+// no state is kept on the server, so one handle is shared. `update()` and `queueTask()` do nothing.
+const serverHandle: Handle = {
+  update: () => Promise.resolve(),
+  queueTask: () => {},
+  signal: new AbortController().signal,
+}
+
 class JSXFunctionNode extends JSXNode {
   override toStringToBuffer(buffer: StringBufferWithCallbacks): void {
     const { children } = this
@@ -321,7 +335,11 @@ class JSXFunctionNode extends JSXNode {
       props.children = children.length === 1 ? children[0] : children
     }
 
-    const res = (this.tag as Function).call(null, props)
+    let res = (this.tag as Function).call(null, props, serverHandle)
+    if (typeof res === 'function') {
+      // a stateful component: it renders once on the server
+      res = res(props)
+    }
 
     if (typeof res === 'boolean' || res == null) {
       // boolean or null or undefined

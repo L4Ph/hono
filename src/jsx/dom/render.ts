@@ -11,6 +11,7 @@ import type { Context as JSXContext } from '../context'
 import { globalContexts as globalJSXContexts, useContext } from '../context'
 import type { EffectData } from '../hooks'
 import { STASH_EFFECT } from '../hooks'
+import type { Handle } from '../types'
 import { normalizeIntrinsicElementKey, styleObjectForEach } from '../utils'
 import { createContext } from './context' // import dom-specific versions
 
@@ -38,6 +39,13 @@ export type PreserveNodeType =
   | 1 // preserve only self
   | 2 // preserve self and children
 
+type HandleState = {
+  r?: (props: Props) => Child // the function that renders the component. returned by the component
+  q: Array<() => void> // tasks to run after the next commit
+  c: AbortController // aborted when the component is unmounted
+  u: Handle
+}
+
 export type NodeObject = {
   pP: Props | undefined // previous props
   nN: Node | undefined // next node
@@ -52,6 +60,7 @@ export type NodeObject = {
   p?: PreserveNodeType // preserve HTMLElement if it will be unmounted
   a?: boolean // cancel apply() if true
   o?: NodeObject // original node
+  h?: HandleState // state of a stateful component
   [DOM_STASH]:
     | [
         number, // current hook index
@@ -273,6 +282,26 @@ const applyProps = (
   }
 }
 
+const taskQueue: Array<() => void> = []
+const runTasks = () => taskQueue.splice(0).forEach((task) => task())
+
+const createHandleState = (node: NodeObject): HandleState => {
+  const controller = new AbortController()
+  const state: HandleState = {
+    q: [],
+    c: controller,
+    u: {
+      update: () =>
+        controller.signal.aborted ? Promise.resolve() : update([0, false], node).then(() => {}),
+      queueTask: (task) => {
+        state.q.push(task)
+      },
+      signal: controller.signal,
+    },
+  }
+  return state
+}
+
 const invokeTag = (context: Context, node: NodeObject): Child[] => {
   node[DOM_STASH][0] = 0
   buildDataStack.push([context, node])
@@ -286,7 +315,20 @@ const invokeTag = (context: Context, node: NodeObject): Child[] => {
       }
     : node.props
   try {
-    return [func.call(null, props) as Child]
+    if (node.h?.r) {
+      return [node.h.r(props)]
+    }
+    // only a component that declares a handle gets one
+    const res: unknown = (func as Function).call(
+      null,
+      props,
+      func.length > 1 ? (node.h ||= createHandleState(node)).u : undefined
+    )
+    if (typeof res === 'function') {
+      ;(node.h ||= createHandleState(node)).r = res as (props: Props) => Child
+      return [res(props) as Child]
+    }
+    return [res as Child]
   } finally {
     buildDataStack.pop()
   }
@@ -306,6 +348,13 @@ const getNextChildren = (
   }
   if (typeof node.tag === 'function') {
     node[DOM_STASH][1][STASH_EFFECT]?.forEach((data: EffectData) => callbacks.push(data))
+    if (node.h?.q.length) {
+      // a microtask, so that the tasks run after the whole tree is attached
+      if (!taskQueue.length) {
+        queueMicrotask(runTasks)
+      }
+      taskQueue.push(...node.h.q.splice(0))
+    }
   }
   node.vC.forEach((child) => {
     if (isNodeString(child)) {
@@ -355,6 +404,7 @@ const removeNode = (node: Node): void => {
     delete node.e
   }
   if (typeof node.tag === 'function') {
+    node.h?.c.abort()
     updateMap.delete(node)
     fallbackUpdateFnArrayMap.delete(node)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
