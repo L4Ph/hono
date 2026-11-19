@@ -136,7 +136,7 @@ describe('DOM', () => {
         const ids = Array.from({ length: size }, (_, i) => i)
         const createRow = (id: number) => <div key={id}>{id}</div>
         const parent = buildNode(<section>{ids.map(createRow)}</section>) as NodeObject
-        build([], parent)
+        build({}, parent)
         const initialChildren = parent.vC
         const nextIds = [...ids]
         if (kind === 'remove-second') {
@@ -146,7 +146,7 @@ describe('DOM', () => {
         }
         parent.props.children = [[], ...nextIds.map(createRow)]
 
-        build([], parent)
+        build({}, parent)
 
         expect(parent.vC).toHaveLength(nextIds.length)
         nextIds.forEach((id, i) => expect(parent.vC[i]).toBe(initialChildren[id]))
@@ -195,7 +195,7 @@ describe('DOM', () => {
           before.push('original')
         }
         const parent = buildNode(<section>{before}</section>) as NodeObject
-        build([], parent)
+        build({}, parent)
         const initial = parent.vC
         const next = [...ids]
         if (kind === 'rotate-half') {
@@ -220,7 +220,7 @@ describe('DOM', () => {
         }
         parent.props.children = after
         oldKeyReads = newKeyReads = 0
-        build([], parent)
+        build({}, parent)
         const reads = { old: oldKeyReads, new: newKeyReads }
 
         expect(parent.vC).toHaveLength(expected.length)
@@ -261,7 +261,7 @@ describe('DOM', () => {
           footer = jsxForDom(undefined, {})
         }
         const parent = buildNode(<section>{[...ids.map(createRow), footer]}</section>) as NodeObject
-        build([], parent)
+        build({}, parent)
         const initial = parent.vC
         const next = [...ids].reverse()
         const after: Child[] = next.map(createRow)
@@ -269,7 +269,7 @@ describe('DOM', () => {
         after.splice(4, 0, kind === 'text-to-unkeyed' ? <span>updated</span> : 'updated')
         parent.props.children = after
 
-        build([], parent)
+        build({}, parent)
 
         expect(parent.vC).toHaveLength(ids.length + 1)
         next.forEach((id, i) => expect(parent.vC[i < 4 ? i : i + 1]).toBe(initial[id]))
@@ -286,7 +286,7 @@ describe('DOM', () => {
       const ids = Array.from({ length: 40 }, (_, i) => i)
       const createRow = (id: number) => <div key={id}>{id}</div>
       const parent = buildNode(<section>{ids.map(createRow)}</section>) as NodeObject
-      build([], parent)
+      build({}, parent)
       const initial = parent.vC
       let keyReads = 0
       initial.forEach((child, id) => {
@@ -300,13 +300,13 @@ describe('DOM', () => {
       })
 
       // Explicit fallback children preserve the original list in pC.
-      build([], parent, [<span>Loading</span>])
+      build({}, parent, [<span>Loading</span>])
       const fallback = parent.vC
       expect(parent.pC).toBe(initial)
       const next = [...ids].reverse().filter((id) => id !== 10 && id !== 20)
       parent.props.children = next.map(createRow)
       keyReads = 0
-      build([], parent)
+      build({}, parent)
       const matchingReads = keyReads
 
       expect(matchingReads).toBeGreaterThan(0)
@@ -354,7 +354,7 @@ describe('DOM', () => {
           })
         )
         const parent = buildNode(<section>{before}</section>) as NodeObject
-        build([], parent)
+        build({}, parent)
         const initial = parent.vC
         // This prefix exceeds the scan budget and attempts to index the remaining nodes.
         const prefix = [39, 38, 37, 36]
@@ -362,7 +362,7 @@ describe('DOM', () => {
           ...prefix.map((key) => <div key={key} />),
           ...newKeys.map((key, i) => jsx(i === 0 ? firstNewTag || 'div' : 'div', { key })),
         ]
-        build([], parent)
+        build({}, parent)
 
         const expected = [...prefix, ...matches]
         expect(parent.vC).toHaveLength(expected.length)
@@ -2997,8 +2997,9 @@ describe('DOM', () => {
   })
 
   describe('skip rendering the same element', () => {
-    // The react compiler generates code like the following for memoization.
-    it('react compiler', async () => {
+    // An element that is rendered again as the same object is not rendered again.
+    // The code that the react compiler generates for memoization does this.
+    it('the same element object', async () => {
       let renderCount = 0
       const Counter = ({ count }: { count: number }) => {
         renderCount++

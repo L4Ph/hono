@@ -28,7 +28,7 @@ const nameSpaceMap: Record<string, string> = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type HasRenderToDom = FC<any> & { [DOM_RENDERER]: FC<any> }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type ErrorHandler = (error: any, retry: () => void) => Child | undefined
+export type ErrorHandler = (error: any) => Child | undefined
 
 type Container = HTMLElement | DocumentFragment
 type LocalJSXContexts = [JSXContext<unknown>, unknown][] | undefined
@@ -59,15 +59,10 @@ export type NodeObject = {
   a?: boolean // cancel apply() if true
   o?: NodeObject // original node
   h?: HandleState // state of a stateful component
-  [DOM_STASH]:
-    | [
-        number, // unused
-        unknown[], // unused
-        LocalJSXContexts, // context
-        [Context, Function, NodeObject], // [context, error handler, node] for closest error boundary or suspense
-      ]
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    | [number, any[][]]
+  [DOM_STASH]: [
+    LocalJSXContexts, // context
+    [Context, Function, NodeObject] | undefined, // [context, error handler, node] for closest error boundary
+  ]
 } & JSXNode
 type NodeString = {
   t: string // text content
@@ -85,29 +80,9 @@ type NodeString = {
 }
 export type Node = NodeString | NodeObject
 
-export type PendingType =
-  | 0 // no pending
-  | 1 // global
-  | 2 // hook
-export type UpdateHook = (
-  context: Context,
-  node: Node,
-  cb: (context: Context) => void
-) => Promise<void>
-export type Context =
-  | [
-      PendingType, // PendingType
-      boolean, // got an error
-      UpdateHook, // update hook
-      boolean, // is in view transition
-      boolean, // is in top level render
-      [Context, Function, NodeObject][], //  [context, error handler, node] stack for this context
-    ]
-  | [PendingType, boolean, UpdateHook, boolean]
-  | [PendingType, boolean, UpdateHook]
-  | [PendingType, boolean]
-  | [PendingType]
-  | []
+export type Context = {
+  h?: [Context, Function, NodeObject][] // [context, error handler, node] stack for this context
+}
 
 const refCleanupMap: WeakMap<Element, () => void> = new WeakMap()
 
@@ -287,7 +262,7 @@ const createHandleState = (node: NodeObject): HandleState => {
     c: controller,
     u: {
       update: () =>
-        controller.signal.aborted ? Promise.resolve() : update([0, false], node).then(() => {}),
+        controller.signal.aborted ? Promise.resolve() : update({}, node).then(() => {}),
       queueTask: (task) => {
         state.q.push(task)
       },
@@ -391,9 +366,8 @@ const removeNode = (node: Node): void => {
   if (typeof node.tag === 'function') {
     node.h?.c.abort()
     updateMap.delete(node)
-    fallbackUpdateFnArrayMap.delete(node)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    delete (node as any)[DOM_STASH][3] // delete explicitly for avoid circular reference
+    delete (node as any)[DOM_STASH][1] // delete explicitly for avoid circular reference
     node.a = true
   }
 }
@@ -520,10 +494,6 @@ const indexChildrenByKey = (children: Node[]): Map<unknown, Node> | undefined =>
   return index
 }
 
-const fallbackUpdateFnArrayMap: WeakMap<
-  NodeObject,
-  Array<() => Promise<NodeObject | undefined>>
-> = new WeakMap<NodeObject, Array<() => Promise<NodeObject | undefined>>>()
 export const build = (context: Context, node: NodeObject, children?: Child[]): void => {
   const buildWithPreviousChildren = !children && node.pC
   if (children) {
@@ -537,7 +507,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
     if ((children[0] as JSXNode)?.tag === '' && (children[0] as any)[DOM_ERROR_HANDLER]) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       foundErrorHandler = (children[0] as any)[DOM_ERROR_HANDLER] as ErrorHandler
-      context[5]!.push([context, foundErrorHandler, node])
+      context.h!.push([context, foundErrorHandler, node])
     }
     let oldVChildren: Node[] | undefined = buildWithPreviousChildren
       ? [...(node.pC as Node[])]
@@ -562,10 +532,10 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
           !(child.tag as any)[DOM_INTERNAL_TAG]
         ) {
           if (globalJSXContexts.length > 0) {
-            child[DOM_STASH][2] = globalJSXContexts.map((c) => [c, c.values.at(-1)])
+            child[DOM_STASH][0] = globalJSXContexts.map((c) => [c, c.values.at(-1)])
           }
-          if (context[5]?.length) {
-            child[DOM_STASH][3] = context[5].at(-1) as [Context, ErrorHandler, NodeObject]
+          if (context.h?.length) {
+            child[DOM_STASH][1] = context.h.at(-1) as [Context, ErrorHandler, NodeObject]
           }
         }
 
@@ -633,14 +603,14 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
             oldChild.props = child.props
             oldChild.f ||= child.f || node.f
             if (typeof child.tag === 'function') {
-              const oldContexts = oldChild[DOM_STASH][2]
-              oldChild[DOM_STASH][2] = child[DOM_STASH][2] || []
-              oldChild[DOM_STASH][3] = child[DOM_STASH][3]
+              const oldContexts = oldChild[DOM_STASH][0]
+              oldChild[DOM_STASH][0] = child[DOM_STASH][0] || []
+              oldChild[DOM_STASH][1] = child[DOM_STASH][1]
 
               if (
                 !oldChild.f &&
                 (oldChild.o || oldChild) === child.o && // an element that is rendered again as it is, is not rendered again
-                isSameContext(oldContexts, oldChild[DOM_STASH][2])
+                isSameContext(oldContexts, oldChild[DOM_STASH][0])
               ) {
                 oldChild.s = true
               }
@@ -684,40 +654,17 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
       }
     }
 
-    const [errorHandlerContext, errorHandler, errorHandlerNode] =
-      node[DOM_STASH]?.[3] || ([] as unknown as [undefined, undefined])
+    const [, errorHandler, errorHandlerNode] =
+      node[DOM_STASH]?.[1] || ([] as unknown as [undefined, undefined])
 
     if (errorHandler) {
-      const fallbackUpdateFn = () =>
-        update([0, false, context[2] as UpdateHook], errorHandlerNode as NodeObject)
-      const fallbackUpdateFnArray =
-        fallbackUpdateFnArrayMap.get(errorHandlerNode as NodeObject) || []
-      fallbackUpdateFnArray.push(fallbackUpdateFn)
-      fallbackUpdateFnArrayMap.set(errorHandlerNode as NodeObject, fallbackUpdateFnArray)
-      const fallback = errorHandler(e, () => {
-        const fnArray = fallbackUpdateFnArrayMap.get(errorHandlerNode as NodeObject)
-        if (fnArray) {
-          const i = fnArray.indexOf(fallbackUpdateFn)
-          if (i !== -1) {
-            fnArray.splice(i, 1)
-            return fallbackUpdateFn()
-          }
-        }
-      })
+      const fallback = errorHandler(e)
       if (fallback) {
-        if (context[0] === 1) {
-          // low priority render
-          context[1] = true
-        } else {
-          build(context, errorHandlerNode, [fallback])
-          if (
-            (errorHandler.length === 1 || context !== errorHandlerContext) &&
-            errorHandlerNode.c
-          ) {
-            // render error boundary immediately
-            apply(errorHandlerNode, errorHandlerNode.c as Container, false)
-            return
-          }
+        build(context, errorHandlerNode, [fallback])
+        if (errorHandlerNode.c) {
+          // render error boundary immediately
+          apply(errorHandlerNode, errorHandlerNode.c as Container, false)
+          return
         }
         throw cancelBuild
       }
@@ -726,7 +673,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
     throw e
   } finally {
     if (foundErrorHandler) {
-      context[5]!.pop()
+      context.h!.pop()
     }
   }
 }
@@ -750,7 +697,7 @@ export const buildNode = (node: Child): Node | undefined => {
       } as any
     }
     if (typeof (node as JSXNode).tag === 'function') {
-      ;(node as NodeObject)[DOM_STASH] = [0, []]
+      ;(node as NodeObject)[DOM_STASH] = [undefined, undefined]
     } else {
       const ns = nameSpaceMap[(node as JSXNode).tag as string]
       if (ns) {
@@ -778,7 +725,7 @@ const replaceContainer = (node: NodeObject, from: DocumentFragment, to: Containe
 }
 
 const updateSync = (context: Context, node: NodeObject): void => {
-  node[DOM_STASH][2]?.forEach(([c, v]) => {
+  node[DOM_STASH][0]?.forEach(([c, v]) => {
     c.values.push(v)
   })
   try {
@@ -790,12 +737,10 @@ const updateSync = (context: Context, node: NodeObject): void => {
     delete node.a
     return
   }
-  node[DOM_STASH][2]?.forEach(([c]) => {
+  node[DOM_STASH][0]?.forEach(([c]) => {
     c.values.pop()
   })
-  if (context[0] !== 1 || !context[1]) {
-    apply(node, node.c as Container, false)
-  }
+  apply(node, node.c as Container, false)
 }
 
 type UpdateMapResolve = (node: NodeObject | undefined) => void
@@ -808,7 +753,7 @@ export const update = async (
   context: Context,
   node: NodeObject
 ): Promise<NodeObject | undefined> => {
-  context[5] ||= []
+  context.h ||= []
 
   const existing = updateMap.get(node)
   if (existing) {
@@ -821,14 +766,8 @@ export const update = async (
   updateMap.set(node, [
     resolve as UpdateMapResolve,
     () => {
-      if (context[2]) {
-        context[2](context, node, (context) => {
-          updateSync(context, node)
-        }).then(() => (resolve as UpdateMapResolve)(node))
-      } else {
-        updateSync(context, node)
-        ;(resolve as UpdateMapResolve)(node)
-      }
+      updateSync(context, node)
+      ;(resolve as UpdateMapResolve)(node)
     },
   ])
 
@@ -848,11 +787,8 @@ export const update = async (
 }
 
 export const renderNode = (node: NodeObject, container: Container): void => {
-  const context: Context = []
-  ;(context as Context)[5] = [] // error handler stack
-  ;(context as Context)[4] = true // start top level render
+  const context: Context = { h: [] }
   build(context, node, undefined)
-  ;(context as Context)[4] = false // finish top level render
 
   const fragment = document.createDocumentFragment()
   apply(node, fragment, true)
