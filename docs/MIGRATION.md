@@ -106,9 +106,9 @@ A `*` at the end of a segment is a wildcard in every router, and it may match no
 
 TrieRouter and PatternRouter did not match `/x*/y` to `/xz/y` before. In RegExpRouter, `/x*/y` and `/x/*` can not be registered together and throw `UnsupportedPathError`, so SmartRouter falls back to TrieRouter.
 
-### Hooks and the React compatibility layer are removed from `hono/jsx` and `hono/jsx/dom`
+### Stateful components take a handle
 
-`hono/jsx` is no longer an alternative to React. A stateful component keeps its state in variables, and renders again by itself with `handle.update()`. Experimental.
+A stateful component keeps its state in variables, and renders again by itself with `handle.update()`. Experimental.
 
 ```tsx
 import type { Handle } from 'hono/jsx'
@@ -132,6 +132,12 @@ const Counter = (props: { initial: number }, handle: Handle) => {
 
 `handle.update()` batches the calls in the same tick, and resolves after the commit. `handle.queueTask(fn)` runs `fn` after the next commit. `handle.signal` is aborted when the component is unmounted. On the server, a stateful component runs once and the handle does nothing. A component that is not stateful is not changed.
 
+A component gets a handle only when it declares two parameters, in the browser and on the server. A default value or a rest parameter makes `Function.length` smaller, so `(props = {}, handle) => ...` gets `undefined`.
+
+### Hooks and the React compatibility layer are removed from `hono/jsx` and `hono/jsx/dom`
+
+`hono/jsx` is no longer an alternative to React. Use a stateful component with a handle instead.
+
 | Removed                                                                                                                                                                           | Instead                                                                                           |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | `useState`, `useReducer`                                                                                                                                                          | a variable, and `handle.update()`                                                                 |
@@ -148,7 +154,13 @@ const Counter = (props: { initial: number }, handle: Handle) => {
 
 A library that needs `react` or `react-dom` does not run on `hono/jsx` any more.
 
-`hono/jsx/frame` and `hono/jsx/dom/frame` are added. They render a part of a page by another route, and the server routes every URL.
+### `useRequestContext()` is renamed `getRequestContext()`
+
+`useRequestContext()` of `hono/jsx-renderer` is not a hook. It is renamed `getRequestContext()`, and `createContext`, `useContext` and `Provider` are removed from `hono/jsx` and `hono/jsx/dom`.
+
+### `hono/jsx/frame` renders a part of a page by another route
+
+`hono/jsx/frame` and `hono/jsx/dom/frame` are added. The server routes every URL. `jsxRenderer()` drops its layout for the request that has the `X-Hono-Frame` header, and it sets `Vary: X-Hono-Frame`, because one URL is a page or a frame. Experimental.
 
 ```tsx
 import { Hono } from 'hono'

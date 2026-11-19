@@ -48,6 +48,10 @@ describe('Frame', () => {
 
     const fragment = await app.request('/cart', { headers: { 'X-Hono-Frame': 'cart' } })
     expect(await fragment.text()).toBe('<ul><li>apple</li></ul>')
+    // the same URL is a page or a frame, so a cache has to keep them apart
+    for (const res of [page, direct, fragment]) {
+      expect(res.headers.get('Vary')).toContain('X-Hono-Frame')
+    }
   })
 
   it('sends the name of the frame, and accepts a URL as src', async () => {

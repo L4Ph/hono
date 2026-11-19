@@ -9,6 +9,7 @@ import { html, raw } from '../../helper/html'
 import { Fragment, jsx } from '../../jsx'
 import type { FC, Context as JSXContext, JSXNode, PropsWithChildren } from '../../jsx'
 import { createContext, useContext } from '../../jsx/context'
+import { FRAME_HEADER } from '../../jsx/frame/common'
 import { renderToReadableStream } from '../../jsx/streaming'
 import type { Env, Input, MiddlewareHandler } from '../../types'
 
@@ -46,7 +47,9 @@ const createRenderer =
           : '<!DOCTYPE html>'
 
     // a frame is a part of a page, so it has no layout and no DOCTYPE
-    const isFrame = c.req.header('X-Hono-Frame') !== undefined
+    const isFrame = c.req.header(FRAME_HEADER) !== undefined
+    // the same URL is a page, or a frame without the layout
+    c.header('Vary', FRAME_HEADER, { append: true })
     const currentLayout =
       component && !isFrame
         ? jsx(

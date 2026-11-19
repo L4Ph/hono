@@ -335,7 +335,9 @@ class JSXFunctionNode extends JSXNode {
       props.children = children.length === 1 ? children[0] : children
     }
 
-    let res = (this.tag as Function).call(null, props, serverHandle)
+    // the same rule as the browser: only a component that declares a handle gets one
+    const fn = this.tag as Function
+    let res = fn.call(null, props, fn.length > 1 ? serverHandle : undefined)
     if (typeof res === 'function') {
       // a stateful component: it renders once on the server
       res = res(props)

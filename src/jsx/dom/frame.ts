@@ -4,11 +4,12 @@
  * No route is known here: the server renders `src`, and the element puts the response in itself.
  */
 
-const FRAME_HEADER = 'X-Hono-Frame'
+import { FRAME_HEADER, assertFrameResponse } from '../frame/common'
 
 /**
  * @experimental
  * `<hono-frame>` is an experimental feature.
+ * The API might be changed.
  */
 export class HonoFrame extends HTMLElement {
   static observedAttributes = ['src']
@@ -16,6 +17,10 @@ export class HonoFrame extends HTMLElement {
   #syncing = false
 
   connectedCallback(): void {
+    // the server renders `display:contents`. A frame that is made in the browser has it from here.
+    if (!this.style.display) {
+      this.style.display = 'contents'
+    }
     // The server renders a frame with `data-loaded`. The parser calls this before the children
     // of the element are parsed, so an empty element is not the sign of a frame that has no content.
     if (!this.hasAttribute('data-loaded') && this.getAttribute('src')) {
@@ -45,12 +50,20 @@ export class HonoFrame extends HTMLElement {
   ): Promise<void> {
     this.#controller?.abort()
     const controller = (this.#controller = new AbortController())
-    signal?.addEventListener('abort', () => controller.abort(), { once: true })
+    if (signal?.aborted) {
+      controller.abort()
+    } else {
+      signal?.addEventListener('abort', () => controller.abort(), { once: true })
+    }
 
-    // `src` is what the frame shows now
-    this.#syncing = true
-    this.setAttribute('src', src)
-    this.#syncing = false
+    // `src` is what the frame shows, so it is set back when the load fails
+    const shown = this.getAttribute('src')
+    const setSrc = (value: string | null) => {
+      this.#syncing = true
+      value === null ? this.removeAttribute('src') : this.setAttribute('src', value)
+      this.#syncing = false
+    }
+    setSrc(src)
 
     try {
       const url = new URL(src, location.href)
@@ -63,12 +76,7 @@ export class HonoFrame extends HTMLElement {
         headers: { [FRAME_HEADER]: this.getAttribute('name') ?? '' },
         signal: controller.signal,
       })
-      if (!res.ok && !(res.status >= 400 && res.status < 500)) {
-        throw new Error(`<hono-frame> got ${res.status} from ${url}`)
-      }
-      if (!res.headers.get('content-type')?.toLowerCase().startsWith('text/html')) {
-        throw new Error(`<hono-frame> got a response that is not HTML from ${url}`)
-      }
+      assertFrameResponse(res, url, 'hono-frame')
       const html = await res.text()
       if (controller.signal.aborted) {
         return
@@ -81,6 +89,7 @@ export class HonoFrame extends HTMLElement {
       this.dispatchEvent(new Event('load'))
     } catch (error) {
       if (!controller.signal.aborted) {
+        setSrc(shown)
         this.dispatchEvent(new ErrorEvent('error', { error }))
         throw error
       }
@@ -156,7 +165,13 @@ const onNavigate = (event: NavigateEvent) => {
       const loading = frame.load(src, { formData: event.formData, signal: event.signal })
       // `load()` has set `src` of the frame, and the entry is already the new one
       navigation.updateCurrentEntry({ state: snapshot() })
-      await loading
+      try {
+        await loading
+      } catch (error) {
+        // the frame shows the old content, and `load()` has set the old `src` back
+        navigation.updateCurrentEntry({ state: snapshot() })
+        throw error
+      }
     },
   })
 }

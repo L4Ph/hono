@@ -1,7 +1,7 @@
 /**
  * All types exported from "hono/jsx" are in this file.
  */
-import type { Child, JSXNode } from './base'
+import type { Child } from './base'
 import type { JSX } from './intrinsic-elements'
 
 export type { Child, JSXNode, FC } from './base'
@@ -11,6 +11,13 @@ export type { Context } from './context'
  * The handle of a stateful component. It is passed as the second argument of the component.
  * A component that returns a function keeps its variables in the closure, and calls
  * `handle.update()` to render again.
+ *
+ * A component gets a handle only when it declares two parameters. A default value or a rest
+ * parameter makes `Function.length` smaller, and then the handle is `undefined`.
+ *
+ * @experimental
+ * `Handle` is an experimental feature.
+ * The API might be changed.
  *
  * @example
  * ```tsx
@@ -31,24 +38,8 @@ export interface Handle {
   readonly signal: AbortSignal
 }
 
-export type RefObject<T> = { current: T }
 export type PropsWithChildren<P = unknown> = P & { children?: Child | undefined }
 export type CSSProperties = JSX.CSSProperties
-
-/**
- * React types
- */
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type ReactElement<P = any, T = string | Function> = JSXNode & {
-  type: T
-  props: P
-  key: string | null
-}
-type ReactNode = ReactElement | string | number | boolean | null | undefined
-type ComponentClass<_P = {}, _S = {}> = unknown
-
-export type { ReactElement, ReactNode, ComponentClass }
 
 export type Event = globalThis.Event
 export type MouseEvent = globalThis.MouseEvent

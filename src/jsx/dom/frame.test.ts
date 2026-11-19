@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-type HonoFrame = HTMLElement & { reload(): Promise<void> }
+type HonoFrame = HTMLElement & {
+  reload(): Promise<void>
+  load(src: string, init?: { formData?: FormData | null; signal?: AbortSignal }): Promise<void>
+}
 
 const htmlResponse = (body: string, init: ResponseInit = {}) =>
   new Response(body, { ...init, headers: { 'content-type': 'text/html; charset=UTF-8' } })
@@ -141,6 +144,29 @@ describe('<hono-frame>', () => {
     expect(frame.innerHTML).toBe('<p>old</p>')
   })
 
+  it('sets src back when the load fails', async () => {
+    const frame = mount('<hono-frame name="cart" src="/cart" data-loaded><p>old</p></hono-frame>')
+    fetchMock.mockResolvedValue(htmlResponse('x', { status: 500 }))
+
+    await expect(frame.load('/other')).rejects.toThrow()
+    expect(frame.getAttribute('src')).toBe('/cart')
+    expect(frame.innerHTML).toBe('<p>old</p>')
+  })
+
+  it('does not render a response when the signal is already aborted', async () => {
+    const frame = mount('<hono-frame name="cart" src="/cart" data-loaded><p>old</p></hono-frame>')
+    fetchMock.mockResolvedValue(htmlResponse('<p>new</p>'))
+
+    await frame.load('/other', { signal: AbortSignal.abort() })
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(frame.innerHTML).toBe('<p>old</p>')
+  })
+
+  it('does not lay out a frame that is made in the browser', () => {
+    const frame = mount('<hono-frame name="cart" data-loaded></hono-frame>')
+    expect(frame.style.display).toBe('contents')
+  })
+
   it('does not fetch another origin', async () => {
     const frame = mount(
       '<hono-frame name="cart" src="https://example.com/x" data-loaded><p>old</p></hono-frame>'
@@ -173,6 +199,22 @@ describe('<hono-frame>', () => {
         { hono: { cart: '/cart' } },
         { hono: { cart: abs('/cart?p=2') } },
       ])
+    })
+
+    it('keeps the old frames in the entry when the load fails', async () => {
+      mount(page)
+      fetchMock.mockResolvedValue(htmlResponse('x', { status: 500 }))
+
+      const event = navigate({
+        destination: { url: abs('/cart?p=2'), getState: () => undefined },
+        sourceElement: document.querySelector('#next'),
+      })
+      await expect(intercepted(event)).rejects.toThrow()
+
+      expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>page 1</p>')
+      expect(navigation.updateCurrentEntry.mock.calls.at(-1)?.[0].state).toEqual({
+        hono: { cart: '/cart' },
+      })
     })
 
     it('loads data-hono-src instead of the URL of the page', async () => {

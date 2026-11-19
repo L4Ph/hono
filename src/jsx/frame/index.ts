@@ -10,8 +10,8 @@ import { getRequestContext } from '../../middleware/jsx-renderer'
 import type { MiddlewareHandler } from '../../types'
 import { jsx } from '../base'
 import type { FC } from '../types'
+import { FRAME_HEADER, assertFrameResponse } from './common'
 
-const FRAME_HEADER = 'X-Hono-Frame'
 const DEPTH_HEADER = 'X-Hono-Frame-Depth'
 const MAX_DEPTH = 4
 
@@ -22,6 +22,7 @@ const apps: WeakMap<Context, Pick<Hono, 'fetch'>> = new WeakMap()
  *
  * @experimental
  * `frame` is an experimental feature.
+ * The API might be changed.
  *
  * @example
  * ```tsx
@@ -45,6 +46,7 @@ export const frame = (app: Pick<Hono<any, any, any>, 'fetch'>): MiddlewareHandle
  *
  * @experimental
  * `Frame` is an experimental feature.
+ * The API might be changed.
  */
 export const Frame: FC<{ name: string; src: string | URL }> = async ({ name, src }) => {
   const c = getRequestContext()
@@ -78,12 +80,7 @@ export const Frame: FC<{ name: string; src: string | URL }> = async ({ name, src
   }
   const res = await app.fetch(new Request(url, { headers }), c.env, executionCtx)
 
-  if (!res.ok && !(res.status >= 400 && res.status < 500)) {
-    throw new Error(`<Frame> got ${res.status} from ${url}`)
-  }
-  if (!res.headers.get('content-type')?.toLowerCase().startsWith('text/html')) {
-    throw new Error(`<Frame> got a response that is not HTML from ${url}`)
-  }
+  assertFrameResponse(res, url, 'Frame')
   return jsx(
     'hono-frame',
     { name, src: String(src), style: 'display:contents', 'data-loaded': '' },

@@ -36,4 +36,9 @@ describe('stateful component on the server', () => {
     await handle.update()
     expect(handle.signal.aborted).toBe(false)
   })
+
+  it('gives a handle only to a component that declares two parameters', () => {
+    const Defaulted = (_props: {} = {}, handle?: Handle) => <p>{typeof handle}</p>
+    expect((<Defaulted />).toString()).toBe('<p>undefined</p>')
+  })
 })

@@ -74,7 +74,7 @@ const warnIfStorelessAccess = (): void => {
   if (fallbackRendersInFlight > 0 && !warnedFallbackDefault) {
     warnedFallbackDefault = true
     console.warn(
-      'hono/jsx: AsyncLocalStorage is unavailable in this runtime, so useContext() after an await in an async component falls back to the context default value during server-side rendering. To get provided values across await boundaries, use a runtime with AsyncLocalStorage (Node.js >= 20.16, Deno, Bun, or Cloudflare Workers with the nodejs_compat flag).'
+      'hono/jsx: AsyncLocalStorage is unavailable in this runtime, so reading a context after an await in an async component falls back to the context default value during server-side rendering. To get provided values across await boundaries, use a runtime with AsyncLocalStorage (Node.js >= 20.16, Deno, Bun, or Cloudflare Workers with the nodejs_compat flag).'
     )
   }
 }
@@ -207,8 +207,7 @@ export const captureRenderContext = (): (<T>(callback: () => T) => T) => {
  * into a concurrent request — even across `await` in an async component, when
  * `AsyncLocalStorage` is available (Node.js >= 20.16, Deno, Bun, Cloudflare
  * Workers with `nodejs_compat`). Without it, reading context after `await`
- * returns the default value; synchronous components and `use()`-based
- * suspension are unaffected.
+ * returns the default value; synchronous components are unaffected.
  */
 export const createContext = <T>(defaultValue: T): Context<T> => {
   const values = [defaultValue]

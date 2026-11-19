@@ -136,4 +136,11 @@ describe('stateful component', () => {
     await handle.update()
     expect(renders).toBe(1)
   })
+
+  it('gives a handle only to a component that declares two parameters', () => {
+    // a default value makes Function.length 0, and the server does the same
+    const Defaulted = (_props: {} = {}, handle?: Handle) => <p>{typeof handle}</p>
+    render(<Defaulted />, root)
+    expect(root.innerHTML).toBe('<p>undefined</p>')
+  })
 })
