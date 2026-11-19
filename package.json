@@ -153,6 +153,10 @@
       "types": "./dist/middleware/jsx-renderer/index.d.ts",
       "default": "./dist/middleware/jsx-renderer/index.js"
     },
+    "./jsx/frame": {
+      "types": "./dist/jsx/frame/index.d.ts",
+      "default": "./dist/jsx/frame/index.js"
+    },
     "./jsx/dom": {
       "types": "./dist/jsx/dom/index.d.ts",
       "default": "./dist/jsx/dom/index.js"

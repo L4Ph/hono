@@ -45,18 +45,21 @@ const createRenderer =
           ? ''
           : '<!DOCTYPE html>'
 
-    const currentLayout = component
-      ? jsx(
-          (props: any) => component(props, c),
-          {
-            Layout,
-            ...(props as any),
-          },
-          children as any
-        )
-      : children
+    // a frame is a part of a page, so it has no layout and no DOCTYPE
+    const isFrame = c.req.header('X-Hono-Frame') !== undefined
+    const currentLayout =
+      component && !isFrame
+        ? jsx(
+            (props: any) => component(props, c),
+            {
+              Layout,
+              ...(props as any),
+            },
+            children as any
+          )
+        : children
 
-    const body = html`${raw(docType)}${jsx(
+    const body = html`${raw(isFrame ? '' : docType)}${jsx(
       RequestContext.Provider,
       { value: c },
       currentLayout as any
