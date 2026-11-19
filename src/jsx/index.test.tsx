@@ -1,21 +1,10 @@
-import DefaultExport, {
-  ErrorBoundary,
-  Fragment,
-  StrictMode,
-  createContext,
-  createElement,
-  jsx,
-  memo,
-  useContext,
-  version,
-} from '.'
+import { ErrorBoundary, Fragment, jsx } from '.'
 import type { Context, FC, PropsWithChildren } from '.'
 /** @jsxImportSource ./ */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { html, raw } from '../helper/html'
 import { Hono } from '../hono'
-import { DOM_MEMO } from './constants'
-import { captureRenderContext } from './context'
+import { captureRenderContext, createContext, useContext } from './context'
 import { Suspense, renderToReadableStream } from './streaming'
 
 interface SiteData {
@@ -260,8 +249,8 @@ describe('render to string', () => {
       }
     })
 
-    it('Should throw when createElement() receives a tag name that can break out of the HTML context', () => {
-      expect(() => createElement('div onmouseover="alert(1)" x=', {}, 'hello')).toThrow(
+    it('Should throw when jsx() receives a tag name that can break out of the HTML context', () => {
+      expect(() => jsx('div onmouseover="alert(1)" x=', {}, 'hello')).toThrow(
         'Invalid JSX tag name: div onmouseover="alert(1)" x='
       )
     })
@@ -804,78 +793,6 @@ describe('className', () => {
   })
 })
 
-describe('memo', () => {
-  it('does not reuse the result of a previous render', () => {
-    let counter = 0
-    const Header = memo(() => <title>Test Site {counter}</title>)
-    const Body = () => <span>{counter}</span>
-
-    let template = (
-      <html>
-        <head>
-          <Header />
-        </head>
-        <body>
-          <Body />
-        </body>
-      </html>
-    )
-    expect(template.toString()).toBe(
-      '<html><head><title>Test Site 0</title></head><body><span>0</span></body></html>'
-    )
-
-    counter++
-    template = (
-      <html>
-        <head>
-          <Header />
-        </head>
-        <body>
-          <Body />
-        </body>
-      </html>
-    )
-    expect(template.toString()).toBe(
-      '<html><head><title>Test Site 1</title></head><body><span>1</span></body></html>'
-    )
-  })
-
-  it('does not carry a context value into a later render', () => {
-    const NameContext = createContext('anonymous')
-    const Panel = memo(() => <p>{useContext(NameContext)}</p>)
-    const render = (name: string) =>
-      (
-        <NameContext.Provider value={name}>
-          <Panel />
-        </NameContext.Provider>
-      ).toString()
-
-    expect(render('alice')).toBe('<p>alice</p>')
-    expect(render('bob')).toBe('<p>bob</p>')
-  })
-
-  it('props are updated', () => {
-    const Body = memo(({ counter }: { counter: number }) => <span>{counter}</span>)
-
-    let template = <Body counter={0} />
-    expect(template.toString()).toBe('<span>0</span>')
-
-    template = <Body counter={1} />
-    expect(template.toString()).toBe('<span>1</span>')
-  })
-
-  it('custom propsAreEqual is handed to the DOM renderer', () => {
-    const propsAreEqual = (_: { counter: number }, nextProps: { counter: number }) =>
-      nextProps.counter === 0
-    const Body = memo(({ counter }: { counter: number }) => <span>{counter}</span>, propsAreEqual)
-
-    expect((Body as any)[DOM_MEMO]).toBe(propsAreEqual)
-
-    expect((<Body counter={0} />).toString()).toBe('<span>0</span>')
-    expect((<Body counter={1} />).toString()).toBe('<span>1</span>')
-  })
-})
-
 describe('Fragment', () => {
   it('Should render children', () => {
     const template = (
@@ -923,18 +840,6 @@ describe('Fragment', () => {
   it('Should render nothing for undefined', () => {
     const template = <>{undefined}</>
     expect(template.toString()).toBe('')
-  })
-})
-
-describe('StrictMode', () => {
-  it('Should render children', () => {
-    const template = (
-      <StrictMode>
-        <p>1</p>
-        <p>2</p>
-      </StrictMode>
-    )
-    expect(template.toString()).toBe('<p>1</p><p>2</p>')
   })
 })
 
@@ -1694,52 +1599,5 @@ describe('ErrorBoundary', () => {
 
     expect(html).toContain('<span>outer</span>')
     expect(html).not.toContain('<span>default</span>')
-  })
-})
-
-describe('version', () => {
-  it('should be defined with semantic versioning format', () => {
-    expect(version).toMatch(/^\d+\.\d+\.\d+-hono-jsx$/)
-  })
-})
-
-describe('default export', () => {
-  ;[
-    'version',
-    'memo',
-    'Fragment',
-    'isValidElement',
-    'createElement',
-    'cloneElement',
-    'ErrorBoundary',
-    'createContext',
-    'useContext',
-    'useState',
-    'useEffect',
-    'useRef',
-    'useCallback',
-    'useReducer',
-    'useDebugValue',
-    'createRef',
-    'forwardRef',
-    'useImperativeHandle',
-    'useSyncExternalStore',
-    'use',
-    'startTransition',
-    'useTransition',
-    'useDeferredValue',
-    'startViewTransition',
-    'useViewTransition',
-    'useMemo',
-    'useLayoutEffect',
-    'useInsertionEffect',
-    'useActionState',
-    'useOptimistic',
-    'Suspense',
-    'StrictMode',
-  ].forEach((key) => {
-    it(key, () => {
-      expect((DefaultExport as any)[key]).toBeDefined()
-    })
   })
 })

@@ -2,7 +2,7 @@
 import { Hono } from '../../'
 import { html } from '../../helper/html'
 import type { JSXNode } from '../../jsx'
-import { isValidElement } from '../../jsx'
+import { JSXNode as JSXNodeClass } from '../../jsx/base'
 import { Suspense, renderToReadableStream } from '../../jsx/streaming'
 import type { HtmlEscapedString } from '../../utils/html'
 import { HtmlEscapedCallbackPhase, resolveCallback } from '../../utils/html'
@@ -15,7 +15,7 @@ async function toString(
   if (template instanceof Promise) {
     template = (await template) as HtmlEscapedString
   }
-  if (isValidElement(template)) {
+  if (template instanceof JSXNodeClass) {
     template = template.toString() as Promise<HtmlEscapedString>
   }
   return resolveCallback(await template, HtmlEscapedCallbackPhase.Stringify, false, template)

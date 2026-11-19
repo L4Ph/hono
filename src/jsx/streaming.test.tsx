@@ -5,8 +5,6 @@ import { raw } from '../helper/html'
 import { HtmlEscapedCallbackPhase, resolveCallback } from '../utils/html'
 import type { HtmlEscapedString } from '../utils/html'
 import { createContext, useContext } from './context'
-import { buildDataStack } from './dom/render'
-import { use } from './hooks'
 import { Suspense, renderToReadableStream, StreamingContext } from './streaming'
 
 const unsafeHtml = '<img src=x onerror=alert(1)>'
@@ -186,54 +184,6 @@ d.replaceWith(c.content)
     expect(contentEvaluatedCount).toEqual(1)
   })
 
-  it('`throw promise` inside Suspense', async () => {
-    let contentEvaluatedCount = 0
-    let resolvedContent: HtmlEscapedString | undefined = undefined
-    const Content = () => {
-      contentEvaluatedCount++
-      if (!resolvedContent) {
-        throw new Promise<void>((resolve) =>
-          setTimeout(() => {
-            resolvedContent = (<p>thrown a promise then resolved</p>) as HtmlEscapedString
-            resolve()
-          }, 10)
-        )
-      }
-      return resolvedContent
-    }
-
-    const stream = renderToReadableStream(
-      <Suspense fallback={<p>Loading...</p>}>
-        <Content />
-      </Suspense>
-    )
-
-    const chunks = []
-    const textDecoder = new TextDecoder()
-    for await (const chunk of stream as any) {
-      chunks.push(textDecoder.decode(chunk))
-    }
-
-    expect(chunks).toEqual([
-      `<template id="H:${suspenseCounter}"></template><p>Loading...</p><!--/$-->`,
-      `<template data-hono-target="H:${suspenseCounter}"><p>thrown a promise then resolved</p></template><script>
-((d,c,n) => {
-c=d.currentScript.previousSibling
-d=d.getElementById('H:${suspenseCounter}')
-if(!d)return
-do{n=d.nextSibling;n.remove()}while(n.nodeType!=8||n.nodeValue!='/$')
-d.replaceWith(c.content)
-})(document)
-</script>`,
-    ])
-
-    expect(replacementResult(`<html><body>${chunks.join('')}</body></html>`)).toEqual(
-      '<p>thrown a promise then resolved</p>'
-    )
-
-    expect(contentEvaluatedCount).toEqual(2)
-  })
-
   it('simple content inside Suspense', async () => {
     const Content = () => {
       return <h1>Hello</h1>
@@ -310,52 +260,6 @@ d.replaceWith(c.content)
     suspenseCounter -= 1 // fallback is not rendered
   })
 
-  it('async nullish children', async () => {
-    let resolved = false
-    const Content = () => {
-      if (!resolved) {
-        resolved = true
-        throw new Promise<void>((r) =>
-          setTimeout(() => {
-            resolved = true
-            r()
-          }, 10)
-        )
-      }
-      return <h1>Hello</h1>
-    }
-
-    const stream = renderToReadableStream(
-      <Suspense fallback={<p>Loading...</p>}>
-        <Content />
-        {[null, undefined]}
-      </Suspense>
-    )
-
-    const chunks = []
-    const textDecoder = new TextDecoder()
-    for await (const chunk of stream as any) {
-      chunks.push(textDecoder.decode(chunk))
-    }
-
-    expect(chunks).toEqual([
-      `<template id="H:${suspenseCounter}"></template><p>Loading...</p><!--/$-->`,
-      `<template data-hono-target="H:${suspenseCounter}"><h1>Hello</h1></template><script>
-((d,c,n) => {
-c=d.currentScript.previousSibling
-d=d.getElementById('H:${suspenseCounter}')
-if(!d)return
-do{n=d.nextSibling;n.remove()}while(n.nodeType!=8||n.nodeValue!='/$')
-d.replaceWith(c.content)
-})(document)
-</script>`,
-    ])
-
-    expect(replacementResult(`<html><body>${chunks.join('')}</body></html>`)).toEqual(
-      '<h1>Hello</h1>'
-    )
-  })
-
   it('boolean children', async () => {
     const stream = renderToReadableStream(
       <div>
@@ -372,52 +276,6 @@ d.replaceWith(c.content)
     expect(chunks).toEqual(['<div></div>'])
 
     suspenseCounter -= 1 // fallback is not rendered
-  })
-
-  it('async boolean children', async () => {
-    let resolved = false
-    const Content = () => {
-      if (!resolved) {
-        resolved = true
-        throw new Promise<void>((r) =>
-          setTimeout(() => {
-            resolved = true
-            r()
-          }, 10)
-        )
-      }
-      return <h1>Hello</h1>
-    }
-
-    const stream = renderToReadableStream(
-      <Suspense fallback={<p>Loading...</p>}>
-        <Content />
-        {[true, false]}
-      </Suspense>
-    )
-
-    const chunks = []
-    const textDecoder = new TextDecoder()
-    for await (const chunk of stream as any) {
-      chunks.push(textDecoder.decode(chunk))
-    }
-
-    expect(chunks).toEqual([
-      `<template id="H:${suspenseCounter}"></template><p>Loading...</p><!--/$-->`,
-      `<template data-hono-target="H:${suspenseCounter}"><h1>Hello</h1></template><script>
-((d,c,n) => {
-c=d.currentScript.previousSibling
-d=d.getElementById('H:${suspenseCounter}')
-if(!d)return
-do{n=d.nextSibling;n.remove()}while(n.nodeType!=8||n.nodeValue!='/$')
-d.replaceWith(c.content)
-})(document)
-</script>`,
-    ])
-
-    expect(replacementResult(`<html><body>${chunks.join('')}</body></html>`)).toEqual(
-      '<h1>Hello</h1>'
-    )
   })
 
   it('children Suspense', async () => {
@@ -931,65 +789,6 @@ d.replaceWith(c.content)
     suspenseCounter++
   })
 
-  describe('use()', async () => {
-    it('render to string', async () => {
-      const promise = new Promise((resolve) => setTimeout(() => resolve('Hello from use()'), 0))
-      const Content = () => {
-        const message = use(promise)
-        return <h1>{message}</h1>
-      }
-
-      const str = await resolveCallback(
-        await (
-          <Suspense fallback={<p>Loading...</p>}>
-            <Content />
-          </Suspense>
-        ).toString(),
-        HtmlEscapedCallbackPhase.Stream,
-        false,
-        {}
-      )
-      expect(str).toEqual('<h1>Hello from use()</h1>')
-    })
-
-    it('render to stream', async () => {
-      const promise = new Promise((resolve) => setTimeout(() => resolve('Hello from use()'), 0))
-      const Content = () => {
-        const message = use(promise)
-        return <h1>{message}</h1>
-      }
-
-      const stream = renderToReadableStream(
-        <Suspense fallback={<p>Loading...</p>}>
-          <Content />
-        </Suspense>
-      )
-
-      const chunks = []
-      const textDecoder = new TextDecoder()
-      for await (const chunk of stream as any) {
-        chunks.push(textDecoder.decode(chunk))
-      }
-
-      expect(chunks).toEqual([
-        `<template id="H:${suspenseCounter}"></template><p>Loading...</p><!--/$-->`,
-        `<template data-hono-target="H:${suspenseCounter}"><h1>Hello from use()</h1></template><script>
-((d,c,n) => {
-c=d.currentScript.previousSibling
-d=d.getElementById('H:${suspenseCounter}')
-if(!d)return
-do{n=d.nextSibling;n.remove()}while(n.nodeType!=8||n.nodeValue!='/$')
-d.replaceWith(c.content)
-})(document)
-</script>`,
-      ])
-
-      expect(replacementResult(`<html><body>${chunks.join('')}</body></html>`)).toEqual(
-        '<h1>Hello from use()</h1>'
-      )
-    })
-  })
-
   it('should not throw ERR_INVALID_STATE when reader is cancelled during nested Suspense streaming', async () => {
     const unhandled: unknown[] = []
     const onRejection = (e: unknown) => unhandled.push(e)
@@ -1092,36 +891,6 @@ d.replaceWith(c.content)
     expect(onError).not.toHaveBeenCalled()
 
     process.off('unhandledRejection', onRejection)
-  })
-
-  it('pops buildDataStack when a deferred re-render rejects', async () => {
-    const baseLength = buildDataStack.length
-
-    const deferred = new Promise<string>((resolve) => setTimeout(() => resolve('x'), 10))
-    let first = true
-    const Content = () => {
-      if (first) {
-        // Suspend like use() does so Suspense defers the re-render.
-        first = false
-        throw deferred
-      }
-      throw new Error('boom')
-    }
-
-    const onError = vi.fn(() => '')
-    const stream = renderToReadableStream(
-      <Suspense fallback={<p>Loading</p>}>
-        <Content />
-      </Suspense>,
-      onError
-    )
-    for await (const _ of stream as any) {
-      // drain
-    }
-
-    expect(onError).toHaveBeenCalledTimes(1)
-    // The deferred re-render pushed a stack frame; rejecting must still pop it.
-    expect(buildDataStack.length).toBe(baseLength)
   })
 
   it('isolates context between concurrent streaming renders', async () => {

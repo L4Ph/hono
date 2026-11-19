@@ -1,39 +1,29 @@
 /** @jsxImportSource ../ */
 import { JSDOM } from 'jsdom'
-import DefaultExport, {
-  cloneElement,
-  cloneElement as cloneElementForDom,
-  createElement as createElementForDom,
-  createContext,
-  useContext,
-  createPortal,
-  flushSync,
-  isValidElement,
-  memo,
-  render,
-  version,
-} from '.'
-import type { Child, FC } from '..'
+import { createPortal, flushSync, jsx as jsxForDom, render } from '.'
+import type { Child, FC, Handle } from '..'
 // run tests by old style jsx default
 // hono/jsx/jsx-runtime and hono/jsx/dom/jsx-runtime are tested in their respective settings
-import { createElement, jsx } from '..'
-import type { RefObject } from '../hooks'
-import {
-  createRef,
-  useCallback,
-  useEffect,
-  useInsertionEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from '../hooks'
+import { jsx } from '..'
+import { useContext } from '../context'
+import { createContext } from './context'
 import type { NodeObject } from './render'
 import { build, buildNode } from './render'
 
+// `useState`'s shape on top of the handle. The closure variable holds the value.
+const stateSetter =
+  <T,>(handle: Handle, get: () => T, set: (value: T) => void) =>
+  (next: T | ((prev: T) => T)) => {
+    const value = typeof next === 'function' ? (next as (prev: T) => T)(get()) : next
+    if (!Object.is(value, get())) {
+      set(value)
+      handle.update()
+    }
+  }
+
 describe('Common', () => {
-  ;[createElement, createElementForDom].forEach((createElement) => {
-    describe('createElement', () => {
+  ;[jsx, jsxForDom].forEach((createElement) => {
+    describe('jsx', () => {
       it('simple', () => {
         const element = createElement('div', { id: 'app' })
         expect(element).toEqual(expect.objectContaining({ tag: 'div', props: { id: 'app' } }))
@@ -268,7 +258,7 @@ describe('DOM', () => {
         let footer: Child = kind === 'text-to-unkeyed' ? 'original' : <span>footer</span>
         if (kind === 'undefined-tag-to-text') {
           // @ts-expect-error An undefined component still creates a NodeObject at runtime.
-          footer = createElementForDom(undefined, {})
+          footer = jsxForDom(undefined, {})
         }
         const parent = buildNode(<section>{[...ids.map(createRow), footer]}</section>) as NodeObject
         build([], parent)
@@ -359,7 +349,7 @@ describe('DOM', () => {
       'preserves matching and removal order with $name',
       ({ oldKeys, newKeys, matches, oldSecondTag, firstNewTag }) => {
         const before = Array.from({ length: 40 }, (_, i) =>
-          createElement(i === 1 ? oldSecondTag || 'div' : 'div', {
+          jsx(i === 1 ? oldSecondTag || 'div' : 'div', {
             key: i < oldKeys.length ? oldKeys[i] : i,
           })
         )
@@ -370,9 +360,7 @@ describe('DOM', () => {
         const prefix = [39, 38, 37, 36]
         parent.props.children = [
           ...prefix.map((key) => <div key={key} />),
-          ...newKeys.map((key, i) =>
-            createElement(i === 0 ? firstNewTag || 'div' : 'div', { key })
-          ),
+          ...newKeys.map((key, i) => jsx(i === 0 ? firstNewTag || 'div' : 'div', { key })),
         ]
         build([], parent)
 
@@ -396,16 +384,18 @@ describe('DOM', () => {
       async (kind) => {
         let update: () => void = () => {}
         const cleaned: number[] = []
-        const Row = ({ id }: { id: number }) => {
-          const [initialId] = useState(id)
-          const [count, setCount] = useState(0)
-          useLayoutEffect(
-            () => () => {
-              cleaned.push(initialId)
-            },
-            []
+        const Row = (props: { id: number }, handle: Handle) => {
+          const initialId = props.id
+          let count = 0
+          const setCount = stateSetter(
+            handle,
+            () => count,
+            (value) => (count = value)
           )
-          return (
+          handle.signal.addEventListener('abort', () => {
+            cleaned.push(initialId)
+          })
+          return ({ id }: { id: number }) => (
             <button onClick={() => setCount(count + 1)}>
               {id}:{initialId}:{count}
             </button>
@@ -419,12 +409,19 @@ describe('DOM', () => {
         if (kind !== 'keyed') {
           after.splice(4, 0, kind === 'unkeyed' ? 100 : 101)
         }
-        const App = () => {
-          const [ids, setIds] = useState(before)
-          update = () => setIds(after)
-          return ids.map((id) =>
-            id === 101 ? 'inserted' : <Row key={id === 100 ? undefined : id} id={id} />
+        const App = (_props: {}, handle: Handle) => {
+          let ids = before
+          const setIds = stateSetter(
+            handle,
+            () => ids,
+            (value) => (ids = value)
           )
+          return () => {
+            update = () => setIds(after)
+            return ids.map((id) =>
+              id === 101 ? 'inserted' : <Row key={id === 100 ? undefined : id} id={id} />
+            )
+          }
         }
 
         render(<App />, root)
@@ -487,11 +484,18 @@ describe('DOM', () => {
     })
 
     it('style with string', async () => {
-      const App = () => {
-        const [style, setStyle] = useState<{ fontSize?: string; color?: string }>({
+      const App = (_props: {}, handle: Handle) => {
+        let style: { fontSize?: string; color?: string } = {
           fontSize: '10px',
-        })
-        return <div style={style} onClick={() => setStyle({ color: 'red' })} />
+        }
+        const setStyle = stateSetter(
+          handle,
+          () => style,
+          (value) => (style = value)
+        )
+        return () => {
+          return <div style={style} onClick={() => setStyle({ color: 'red' })} />
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div style="font-size: 10px;"></div>')
@@ -509,15 +513,22 @@ describe('DOM', () => {
     it('ignores invalid attribute keys without interrupting updates', async () => {
       const invalidKey = '" onfocus="alert(1)'
 
-      const App = () => {
-        const [includeInvalid, setIncludeInvalid] = useState(true)
-        return includeInvalid ? (
-          <div id='safe' {...{ [invalidKey]: 'x' }} onClick={() => setIncludeInvalid(false)}>
-            Hello
-          </div>
-        ) : (
-          <div class='updated'>Hello</div>
+      const App = (_props: {}, handle: Handle) => {
+        let includeInvalid = true
+        const setIncludeInvalid = stateSetter(
+          handle,
+          () => includeInvalid,
+          (value) => (includeInvalid = value)
         )
+        return () => {
+          return includeInvalid ? (
+            <div id='safe' {...{ [invalidKey]: 'x' }} onClick={() => setIncludeInvalid(false)}>
+              Hello
+            </div>
+          ) : (
+            <div class='updated'>Hello</div>
+          )
+        }
       }
 
       render(<App />, root)
@@ -571,7 +582,7 @@ describe('DOM', () => {
 
     it('ref', () => {
       const App = () => {
-        const ref = useRef<HTMLDivElement>(null)
+        const ref = { current: null as HTMLDivElement | null }
         return <div ref={ref} />
       }
       render(<App />, root)
@@ -579,7 +590,7 @@ describe('DOM', () => {
     })
 
     it('ref with callback', () => {
-      const ref = useRef<HTMLDivElement>(null)
+      const ref = { current: null as HTMLDivElement | null }
       const App = () => {
         return <div ref={(node: HTMLDivElement) => (ref.current = node)} />
       }
@@ -597,15 +608,22 @@ describe('DOM', () => {
     })
 
     it('remove node with ref object', async () => {
-      const ref = createRef<HTMLDivElement>()
-      const App = () => {
-        const [show, setShow] = useState(true)
-        return (
-          <>
-            {show && <div ref={ref} />}
-            <button onClick={() => setShow(false)}>remove</button>
-          </>
+      const ref = { current: null as HTMLDivElement | null }
+      const App = (_props: {}, handle: Handle) => {
+        let show = true
+        const setShow = stateSetter(
+          handle,
+          () => show,
+          (value) => (show = value)
         )
+        return () => {
+          return (
+            <>
+              {show && <div ref={ref} />}
+              <button onClick={() => setShow(false)}>remove</button>
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div></div><button>remove</button>')
@@ -618,14 +636,21 @@ describe('DOM', () => {
 
     it('remove node with ref function', async () => {
       const ref = vi.fn()
-      const App = () => {
-        const [show, setShow] = useState(true)
-        return (
-          <>
-            {show && <div ref={ref} />}
-            <button onClick={() => setShow(false)}>remove</button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let show = true
+        const setShow = stateSetter(
+          handle,
+          () => show,
+          (value) => (show = value)
         )
+        return () => {
+          return (
+            <>
+              {show && <div ref={ref} />}
+              <button onClick={() => setShow(false)}>remove</button>
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div></div><button>remove</button>')
@@ -639,14 +664,21 @@ describe('DOM', () => {
     it('ref cleanup function', async () => {
       const cleanup = vi.fn()
       const ref = vi.fn().mockReturnValue(cleanup)
-      const App = () => {
-        const [show, setShow] = useState(true)
-        return (
-          <>
-            {show && <div ref={ref} />}
-            <button onClick={() => setShow(false)}>remove</button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let show = true
+        const setShow = stateSetter(
+          handle,
+          () => show,
+          (value) => (show = value)
         )
+        return () => {
+          return (
+            <>
+              {show && <div ref={ref} />}
+              <button onClick={() => setShow(false)}>remove</button>
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div></div><button>remove</button>')
@@ -664,14 +696,21 @@ describe('DOM', () => {
       const cleanup2 = vi.fn()
       const ref2 = vi.fn().mockReturnValue(cleanup2)
 
-      const App = () => {
-        const [currentRef, setCurrentRef] = useState(() => ref1)
-        return (
-          <>
-            <div ref={currentRef} />
-            <button onClick={() => setCurrentRef(() => ref2)}>switch</button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let currentRef = (() => ref1)()
+        const setCurrentRef = stateSetter(
+          handle,
+          () => currentRef,
+          (value) => (currentRef = value)
         )
+        return () => {
+          return (
+            <>
+              <div ref={currentRef} />
+              <button onClick={() => setCurrentRef(() => ref2)}>switch</button>
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(ref1).toHaveBeenCalledTimes(1)
@@ -692,14 +731,21 @@ describe('DOM', () => {
       const cleanup = vi.fn()
       const ref = vi.fn().mockReturnValue(cleanup)
 
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <>
-            <div ref={ref} />
-            <button onClick={() => setCount(count + 1)}>rerender</button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return (
+            <>
+              <div ref={ref} />
+              <button onClick={() => setCount(count + 1)}>rerender</button>
+            </>
+          )
+        }
       }
 
       render(<App />, root)
@@ -717,14 +763,21 @@ describe('DOM', () => {
       const cleanup = vi.fn()
       const ref = vi.fn().mockReturnValue(cleanup)
 
-      const App = () => {
-        const [hasRef, setHasRef] = useState(true)
-        return (
-          <>
-            <div {...(hasRef ? { ref } : {})} />
-            <button onClick={() => setHasRef(false)}>remove</button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let hasRef = true
+        const setHasRef = stateSetter(
+          handle,
+          () => hasRef,
+          (value) => (hasRef = value)
         )
+        return () => {
+          return (
+            <>
+              <div {...(hasRef ? { ref } : {})} />
+              <button onClick={() => setHasRef(false)}>remove</button>
+            </>
+          )
+        }
       }
 
       render(<App />, root)
@@ -741,15 +794,22 @@ describe('DOM', () => {
   describe('child component', () => {
     it('simple', async () => {
       const Child = vi.fn(({ count }: { count: number }) => <div>{count}</div>)
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <>
-            <div>{count}</div>
-            <Child count={Math.floor(count / 2)} />
-            <button onClick={() => setCount(count + 1)}>+</button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return (
+            <>
+              <div>{count}</div>
+              <Child count={Math.floor(count / 2)} />
+              <button onClick={() => setCount(count + 1)}>+</button>
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div>0</div><div>0</div><button>+</button>')
@@ -765,9 +825,16 @@ describe('DOM', () => {
     })
 
     it('returning an array', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return [<div>{count}</div>, <button onClick={() => setCount(count + 1)}>+</button>]
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          return [<div>{count}</div>, <button onClick={() => setCount(count + 1)}>+</button>]
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div>0</div><button>+</button>')
@@ -777,11 +844,24 @@ describe('DOM', () => {
     })
 
     it('typed as FC returning an array', async () => {
-      const App: FC = () => {
-        const [count, setCount] = useState(0)
-        return [<div>{count}</div>, <button onClick={() => setCount(count + 1)}>+</button>]
+      let count = 0
+      let update!: () => void
+      const App: FC = () => [
+        <div>{count}</div>,
+        <button
+          onClick={() => {
+            count++
+            update()
+          }}
+        >
+          +
+        </button>,
+      ]
+      const Root = (_props: {}, handle: Handle) => {
+        update = () => handle.update()
+        return () => <App />
       }
-      render(<App />, root)
+      render(<Root />, root)
       expect(root.innerHTML).toBe('<div>0</div><button>+</button>')
       root.querySelector('button')?.click()
       await Promise.resolve()
@@ -789,30 +869,44 @@ describe('DOM', () => {
     })
 
     it('multiple children', async () => {
-      const Child = ({ name }: { name: string }) => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>
-            <div>
-              {name} {count}
-            </div>
-            <button onClick={() => setCount(count + 1)}>+</button>
-          </div>
+      const Child = (_props: { name: string }, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return ({ name }: { name: string }) => {
+          return (
+            <div>
+              <div>
+                {name} {count}
+              </div>
+              <button onClick={() => setCount(count + 1)}>+</button>
+            </div>
+          )
+        }
       }
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>
-            <div>parent {count}</div>
-            <button onClick={() => setCount(count + 1)}>+</button>
-            <div>
-              <Child name='child 1' />
-              <Child name='child 2' />
-              <Child name='child 3' />
-            </div>
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return (
+            <div>
+              <div>parent {count}</div>
+              <button onClick={() => setCount(count + 1)}>+</button>
+              <div>
+                <Child name='child 1' />
+                <Child name='child 2' />
+                <Child name='child 3' />
+              </div>
+            </div>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe(
@@ -844,34 +938,48 @@ describe('DOM', () => {
 
     it('keeps sibling order when a null sibling exists after parent update', async () => {
       const Empty = () => null
-      const Child = () => {
-        const [count, setCount] = useState(0)
-        return count === 0 ? (
-          <>
-            <div>A0</div>
-            <button id='child' onClick={() => setCount(1)}>
-              child+
-            </button>
-          </>
-        ) : (
-          <>
-            <span>A1</span>
-            <span>A2</span>
-          </>
+      const Child = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return count === 0 ? (
+            <>
+              <div>A0</div>
+              <button id='child' onClick={() => setCount(1)}>
+                child+
+              </button>
+            </>
+          ) : (
+            <>
+              <span>A1</span>
+              <span>A2</span>
+            </>
+          )
+        }
       }
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <>
-            <Child />
-            <Empty />
-            <div id='tail'>T{count}</div>
-            <button id='parent' onClick={() => setCount(count + 1)}>
-              parent+
-            </button>
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return (
+            <>
+              <Child />
+              <Empty />
+              <div id='tail'>T{count}</div>
+              <button id='parent' onClick={() => setCount(count + 1)}>
+                parent+
+              </button>
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe(
@@ -890,27 +998,41 @@ describe('DOM', () => {
     })
 
     it('multiple children with dynamic addition and rerender', async () => {
-      const Child = ({ name }: { name: string }) => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>
+      const Child = (_props: { name: string }, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return ({ name }: { name: string }) => {
+          return (
             <div>
-              {name} {count}
+              <div>
+                {name} {count}
+              </div>
+              <button onClick={() => setCount(count + 1)}>+</button>
             </div>
-            <button onClick={() => setCount(count + 1)}>+</button>
-          </div>
-        )
+          )
+        }
       }
-      const App = () => {
-        const [showThird, setShowThird] = useState(false)
-        return (
-          <div>
-            <Child name='child 1' />
-            <Child name='child 2' />
-            {showThird && <Child name='child 3' />}
-            <button onClick={() => setShowThird(true)}>add</button>
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let showThird = false
+        const setShowThird = stateSetter(
+          handle,
+          () => showThird,
+          (value) => (showThird = value)
         )
+        return () => {
+          return (
+            <div>
+              <Child name='child 1' />
+              <Child name='child 2' />
+              {showThird && <Child name='child 3' />}
+              <button onClick={() => setShowThird(true)}>add</button>
+            </div>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe(
@@ -959,10 +1081,17 @@ describe('DOM', () => {
   describe('replace content', () => {
     it('text to text', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return <>{count}</>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          setCount = _setCount
+          return <>{count}</>
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('0')
@@ -973,10 +1102,17 @@ describe('DOM', () => {
 
     it('text to element', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return count === 0 ? <>{count}</> : <div>{count}</div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          setCount = _setCount
+          return count === 0 ? <>{count}</> : <div>{count}</div>
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('0')
@@ -987,10 +1123,17 @@ describe('DOM', () => {
 
     it('element to element', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return <div>{count}</div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          setCount = _setCount
+          return <div>{count}</div>
+        }
       }
       const app = <App />
       render(app, root)
@@ -1005,10 +1148,17 @@ describe('DOM', () => {
 
     it('element to text to element', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return count % 2 === 0 ? <div>{count}</div> : <>{count}</>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          setCount = _setCount
+          return count % 2 === 0 ? <div>{count}</div> : <>{count}</>
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div>0</div>')
@@ -1025,10 +1175,17 @@ describe('DOM', () => {
       const Child = () => {
         return <div>Child</div>
       }
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return count % 2 === 0 ? <>{count}</> : <Child />
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          setCount = _setCount
+          return count % 2 === 0 ? <>{count}</> : <Child />
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('0')
@@ -1042,10 +1199,17 @@ describe('DOM', () => {
 
     it('one child is updated', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return <div>{count}</div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          setCount = _setCount
+          return <div>{count}</div>
+        }
       }
       const app = (
         <>
@@ -1065,18 +1229,25 @@ describe('DOM', () => {
 
     it('should not call insertBefore for unchanged complex dom tree', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return (
-          <form>
-            <div>
-              <label>label</label>
-              <input />
-            </div>
-            <p>{count}</p>
-          </form>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          setCount = _setCount
+          return (
+            <form>
+              <div>
+                <label>label</label>
+                <input />
+              </div>
+              <p>{count}</p>
+            </form>
+          )
+        }
       }
       const app = <App />
 
@@ -1092,15 +1263,22 @@ describe('DOM', () => {
 
     it('should not call textContent for unchanged text', async () => {
       let setCount: (count: number) => void = () => {}
-      const App = () => {
-        const [count, _setCount] = useState(0)
-        setCount = _setCount
-        return (
-          <>
-            <span>hono</span>
-            <input value={count} />
-          </>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const _setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          setCount = _setCount
+          return (
+            <>
+              <span>hono</span>
+              <input value={count} />
+            </>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<span>hono</span><input value="0">')
@@ -1163,15 +1341,22 @@ describe('DOM', () => {
 
     it('toggle empty array and non-empty array on update', async () => {
       let setVisible: (value: boolean) => void = () => {}
-      const App = () => {
-        const [visible, _setVisible] = useState(false)
-        setVisible = _setVisible
-        return (
-          <div>
-            {visible ? [] : [<span key='a'>A</span>]}
-            {visible ? [<span key='b'>B</span>] : []}
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let visible = false
+        const _setVisible = stateSetter(
+          handle,
+          () => visible,
+          (value) => (visible = value)
         )
+        return () => {
+          setVisible = _setVisible
+          return (
+            <div>
+              {visible ? [] : [<span key='a'>A</span>]}
+              {visible ? [<span key='b'>B</span>] : []}
+            </div>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div><span>A</span></div>')
@@ -1187,14 +1372,21 @@ describe('DOM', () => {
 
     it('reshape nested array on update', async () => {
       let setPattern: (value: number) => void = () => {}
-      const App = () => {
-        const [pattern, _setPattern] = useState(0)
-        setPattern = _setPattern
-        const children: Child =
-          pattern === 0
-            ? [[<span key='a'>A</span>], <span key='b'>B</span>]
-            : [<span key='a'>A</span>, [<span key='b'>B</span>]]
-        return <div>{children}</div>
+      const App = (_props: {}, handle: Handle) => {
+        let pattern = 0
+        const _setPattern = stateSetter(
+          handle,
+          () => pattern,
+          (value) => (pattern = value)
+        )
+        return () => {
+          setPattern = _setPattern
+          const children: Child =
+            pattern === 0
+              ? [[<span key='a'>A</span>], <span key='b'>B</span>]
+              : [<span key='a'>A</span>, [<span key='b'>B</span>]]
+          return <div>{children}</div>
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div><span>A</span><span>B</span></div>')
@@ -1229,10 +1421,17 @@ describe('DOM', () => {
     describe('input', () => {
       it('value', async () => {
         let setValue: (value: string) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState('a')
-          setValue = _setValue
-          return <input value={value} />
+        const App = (_props: {}, handle: Handle) => {
+          let value = 'a'
+          const _setValue = stateSetter(
+            handle,
+            () => value,
+            (next) => (value = next)
+          )
+          return () => {
+            setValue = _setValue
+            return <input value={value} />
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe('<input value="a">')
@@ -1248,10 +1447,17 @@ describe('DOM', () => {
 
       it('assign undefined', async () => {
         let setValue: (value: string | undefined) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState<string | undefined>('a')
-          setValue = _setValue
-          return <input value={value} />
+        const App = (_props: {}, handle: Handle) => {
+          let value: string | undefined = 'a'
+          const _setValue = stateSetter<string | undefined>(
+            handle,
+            () => value,
+            (next) => (value = next)
+          )
+          return () => {
+            setValue = _setValue
+            return <input value={value} />
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe('<input value="a">')
@@ -1267,10 +1473,17 @@ describe('DOM', () => {
 
       it('checked', async () => {
         let setValue: (value: string) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState('a')
-          setValue = _setValue
-          return <input type='checkbox' checked={value === 'b'} />
+        const App = (_props: {}, handle: Handle) => {
+          let value = 'a'
+          const _setValue = stateSetter(
+            handle,
+            () => value,
+            (next) => (value = next)
+          )
+          return () => {
+            setValue = _setValue
+            return <input type='checkbox' checked={value === 'b'} />
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe('<input type="checkbox">')
@@ -1292,10 +1505,17 @@ describe('DOM', () => {
     describe('textarea', () => {
       it('value', async () => {
         let setValue: (value: string) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState('a')
-          setValue = _setValue
-          return <textarea value={value} />
+        const App = (_props: {}, handle: Handle) => {
+          let value = 'a'
+          const _setValue = stateSetter(
+            handle,
+            () => value,
+            (next) => (value = next)
+          )
+          return () => {
+            setValue = _setValue
+            return <textarea value={value} />
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe('<textarea>a</textarea>')
@@ -1311,10 +1531,17 @@ describe('DOM', () => {
 
       it('assign undefined', async () => {
         let setValue: (value: string | undefined) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState<string | undefined>('a')
-          setValue = _setValue
-          return <textarea value={value} />
+        const App = (_props: {}, handle: Handle) => {
+          let value: string | undefined = 'a'
+          const _setValue = stateSetter<string | undefined>(
+            handle,
+            () => value,
+            (next) => (value = next)
+          )
+          return () => {
+            setValue = _setValue
+            return <textarea value={value} />
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe('<textarea>a</textarea>')
@@ -1332,16 +1559,23 @@ describe('DOM', () => {
     describe('select', () => {
       it('value', async () => {
         let setValue: (value: string) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState('a')
-          setValue = _setValue
-          return (
-            <select value={value}>
-              <option value='a'>A</option>
-              <option value='b'>B</option>
-              <option value='c'>C</option>
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let value = 'a'
+          const _setValue = stateSetter(
+            handle,
+            () => value,
+            (next) => (value = next)
           )
+          return () => {
+            setValue = _setValue
+            return (
+              <select value={value}>
+                <option value='a'>A</option>
+                <option value='b'>B</option>
+                <option value='c'>C</option>
+              </select>
+            )
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe(
@@ -1358,16 +1592,23 @@ describe('DOM', () => {
 
       it('invalid value', async () => {
         let setValue: (value: string) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState('a')
-          setValue = _setValue
-          return (
-            <select value={value}>
-              <option value='a'>A</option>
-              <option value='b'>B</option>
-              <option value='c'>C</option>
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let value = 'a'
+          const _setValue = stateSetter(
+            handle,
+            () => value,
+            (next) => (value = next)
           )
+          return () => {
+            setValue = _setValue
+            return (
+              <select value={value}>
+                <option value='a'>A</option>
+                <option value='b'>B</option>
+                <option value='c'>C</option>
+              </select>
+            )
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe(
@@ -1381,16 +1622,23 @@ describe('DOM', () => {
 
       it('assign undefined', async () => {
         let setValue: (value: string | undefined) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState<string | undefined>('b')
-          setValue = _setValue
-          return (
-            <select value={value}>
-              <option value='a'>A</option>
-              <option value='b'>B</option>
-              <option value='c'>C</option>
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let value: string | undefined = 'b'
+          const _setValue = stateSetter<string | undefined>(
+            handle,
+            () => value,
+            (next) => (value = next)
           )
+          return () => {
+            setValue = _setValue
+            return (
+              <select value={value}>
+                <option value='a'>A</option>
+                <option value='b'>B</option>
+                <option value='c'>C</option>
+              </select>
+            )
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe(
@@ -1405,18 +1653,25 @@ describe('DOM', () => {
 
       it('apply value after options are added', async () => {
         let setOptions: (options: string[]) => void = () => {}
-        const App = () => {
-          const [options, _setOptions] = useState<string[]>([])
-          setOptions = _setOptions
-          return (
-            <select value='option2'>
-              {options.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let options: string[] = []
+          const _setOptions = stateSetter<string[]>(
+            handle,
+            () => options,
+            (value) => (options = value)
           )
+          return () => {
+            setOptions = _setOptions
+            return (
+              <select value='option2'>
+                {options.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            )
+          }
         }
         render(<App />, root)
         setOptions(['option1', 'option2', 'option3'])
@@ -1429,18 +1684,25 @@ describe('DOM', () => {
 
       it('select the first option when undefined after options are added', async () => {
         let setOptions: (options: string[]) => void = () => {}
-        const App = () => {
-          const [options, _setOptions] = useState<string[]>([])
-          setOptions = _setOptions
-          return (
-            <select value={undefined}>
-              {options.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let options: string[] = []
+          const _setOptions = stateSetter<string[]>(
+            handle,
+            () => options,
+            (value) => (options = value)
           )
+          return () => {
+            setOptions = _setOptions
+            return (
+              <select value={undefined}>
+                {options.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            )
+          }
         }
         render(<App />, root)
         setOptions(['option1', 'option2', 'option3'])
@@ -1470,18 +1732,25 @@ describe('DOM', () => {
 
       it('keep invalid multiple value unselected after options are added', async () => {
         let setOptions: (options: string[]) => void = () => {}
-        const App = () => {
-          const [options, _setOptions] = useState<string[]>([])
-          setOptions = _setOptions
-          return (
-            <select multiple value='z'>
-              {options.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let options: string[] = []
+          const _setOptions = stateSetter<string[]>(
+            handle,
+            () => options,
+            (value) => (options = value)
           )
+          return () => {
+            setOptions = _setOptions
+            return (
+              <select multiple value='z'>
+                {options.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            )
+          }
         }
         render(<App />, root)
         setOptions(['a', 'b', 'c'])
@@ -1496,18 +1765,25 @@ describe('DOM', () => {
     describe('option', () => {
       it('selected', async () => {
         let setValue: (value: string) => void = () => {}
-        const App = () => {
-          const [value, _setValue] = useState('a')
-          setValue = _setValue
-          return (
-            <select>
-              <option value='a'>A</option>
-              <option value='b' selected={value === 'b'}>
-                B
-              </option>
-              <option value='c'>C</option>
-            </select>
+        const App = (_props: {}, handle: Handle) => {
+          let value = 'a'
+          const _setValue = stateSetter(
+            handle,
+            () => value,
+            (next) => (value = next)
           )
+          return () => {
+            setValue = _setValue
+            return (
+              <select>
+                <option value='a'>A</option>
+                <option value='b' selected={value === 'b'}>
+                  B
+                </option>
+                <option value='c'>C</option>
+              </select>
+            )
+          }
         }
         render(<App />, root)
         expect(root.innerHTML).toBe(
@@ -1620,28 +1896,35 @@ describe('DOM', () => {
 
     it('remove capture phase event', async () => {
       const clicked: string[] = []
-      const App = () => {
-        const [canceled, setCanceled] = useState(false)
-        return (
-          <div
-            {...(canceled
-              ? {}
-              : {
-                  onClickCapture: () => {
-                    clicked.push('div')
-                  },
-                })}
-          >
-            <button
-              onClickCapture={() => {
-                setCanceled(true)
-                clicked.push('button')
-              }}
-            >
-              Click
-            </button>
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let canceled = false
+        const setCanceled = stateSetter(
+          handle,
+          () => canceled,
+          (value) => (canceled = value)
         )
+        return () => {
+          return (
+            <div
+              {...(canceled
+                ? {}
+                : {
+                    onClickCapture: () => {
+                      clicked.push('div')
+                    },
+                  })}
+            >
+              <button
+                onClickCapture={() => {
+                  setCanceled(true)
+                  clicked.push('button')
+                }}
+              >
+                Click
+              </button>
+            </div>
+          )
+        }
       }
       render(<App />, root)
       expect(root.innerHTML).toBe('<div><button>Click</button></div>')
@@ -1698,14 +1981,21 @@ describe('DOM', () => {
   })
 
   it('simple Counter', async () => {
-    const Counter = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          <p>Count: {count}</p>
-          <button onClick={() => setCount(count + 1)}>+</button>
-        </div>
+    const Counter = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <div>
+            <p>Count: {count}</p>
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -1716,20 +2006,32 @@ describe('DOM', () => {
     expect(root.innerHTML).toBe('<div><p>Count: 1</p><button>+</button></div>')
   })
 
-  it('multiple useState()', async () => {
+  it('multiple states', async () => {
     let called = 0
-    const Counter = () => {
-      const [countA, setCountA] = useState(0)
-      const [countB, setCountB] = useState(0)
-      called++
-      return (
-        <div>
-          <p>A: {countA}</p>
-          <button onClick={() => setCountA(countA + 1)}>+</button>
-          <p>B: {countB}</p>
-          <button onClick={() => setCountB(countB + 1)}>+</button>
-        </div>
+    const Counter = (_props: {}, handle: Handle) => {
+      let countA = 0
+      const setCountA = stateSetter(
+        handle,
+        () => countA,
+        (value) => (countA = value)
       )
+      let countB = 0
+      const setCountB = stateSetter(
+        handle,
+        () => countB,
+        (value) => (countB = value)
+      )
+      return () => {
+        called++
+        return (
+          <div>
+            <p>A: {countA}</p>
+            <button onClick={() => setCountA(countA + 1)}>+</button>
+            <p>B: {countB}</p>
+            <button onClick={() => setCountB(countB + 1)}>+</button>
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -1754,23 +2056,35 @@ describe('DOM', () => {
 
   it('multiple update state calls at once in onClick attributes', async () => {
     let called = 0
-    const Counter = () => {
-      const [countA, setCountA] = useState(0)
-      const [countB, setCountB] = useState(0)
-      called++
-      return (
-        <div>
-          <button
-            onClick={() => {
-              setCountA(countA + 1)
-              setCountB(countB + 2)
-            }}
-          >
-            +
-          </button>
-          {countA} {countB}
-        </div>
+    const Counter = (_props: {}, handle: Handle) => {
+      let countA = 0
+      const setCountA = stateSetter(
+        handle,
+        () => countA,
+        (value) => (countA = value)
       )
+      let countB = 0
+      const setCountB = stateSetter(
+        handle,
+        () => countB,
+        (value) => (countB = value)
+      )
+      return () => {
+        called++
+        return (
+          <div>
+            <button
+              onClick={() => {
+                setCountA(countA + 1)
+                setCountB(countB + 2)
+              }}
+            >
+              +
+            </button>
+            {countA} {countB}
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -1784,25 +2098,35 @@ describe('DOM', () => {
 
   it('multiple update state calls at once in dom events', async () => {
     let called = 0
-    const Counter = () => {
-      const [countA, setCountA] = useState(0)
-      const [countB, setCountB] = useState(0)
-      const buttonRef = useRef<HTMLButtonElement>(null)
-      called++
-
-      useEffect(() => {
-        buttonRef.current?.addEventListener('click', () => {
+    const Counter = (_props: {}, handle: Handle) => {
+      let countA = 0
+      const setCountA = stateSetter(
+        handle,
+        () => countA,
+        (value) => (countA = value)
+      )
+      let countB = 0
+      const setCountB = stateSetter(
+        handle,
+        () => countB,
+        (value) => (countB = value)
+      )
+      // a native listener, not a JSX event handler
+      const buttonRef = (button: HTMLButtonElement) => {
+        button.addEventListener('click', () => {
           setCountA(countA + 1)
           setCountB(countB + 2)
         })
-      }, [])
-
-      return (
-        <div>
-          <button ref={buttonRef}>+</button>
-          {countA} {countB}
-        </div>
-      )
+      }
+      return () => {
+        called++
+        return (
+          <div>
+            <button ref={buttonRef}>+</button>
+            {countA} {countB}
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -1813,27 +2137,42 @@ describe('DOM', () => {
     expect(called).toBe(1)
     await Promise.resolve()
     expect(called).toBe(2)
+    expect(root.innerHTML).toBe('<div><button>+</button>1 2</div>')
   })
 
-  it('nested useState()', async () => {
-    const ChildCounter = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          <p>Child Count: {count}</p>
-          <button onClick={() => setCount(count + 1)}>+</button>
-        </div>
+  it('nested stateful components', async () => {
+    const ChildCounter = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <div>
+            <p>Child Count: {count}</p>
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </div>
+        )
+      }
     }
-    const Counter = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          <p>Count: {count}</p>
-          <button onClick={() => setCount(count + 1)}>+</button>
-          <ChildCounter />
-        </div>
+    const Counter = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <div>
+            <p>Count: {count}</p>
+            <button onClick={() => setCount(count + 1)}>+</button>
+            <ChildCounter />
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -1862,25 +2201,39 @@ describe('DOM', () => {
     )
   })
 
-  it('nested useState() with children', async () => {
-    const ChildCounter = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          <p>Child Count: {count}</p>
-          <button onClick={() => setCount(count + 1)}>+</button>
-        </div>
+  it('nested stateful components with children', async () => {
+    const ChildCounter = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <div>
+            <p>Child Count: {count}</p>
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </div>
+        )
+      }
     }
-    const Counter = ({ children }: { children: Child }) => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          <p>Count: {count}</p>
-          <button onClick={() => setCount(count + 1)}>+</button>
-          {children}
-        </div>
+    const Counter = (_props: { children: Child }, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return ({ children }: { children: Child }) => {
+        return (
+          <div>
+            <p>Count: {count}</p>
+            <button onClick={() => setCount(count + 1)}>+</button>
+            {children}
+          </div>
+        )
+      }
     }
     const app = (
       <Counter>
@@ -1914,28 +2267,42 @@ describe('DOM', () => {
   })
 
   it('consecutive fragment', async () => {
-    const ComponentA = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <>
-          <div>A: {count}</div>
-          <button id='a-button' onClick={() => setCount(count + 1)}>
-            A: +
-          </button>
-        </>
+    const ComponentA = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <>
+            <div>A: {count}</div>
+            <button id='a-button' onClick={() => setCount(count + 1)}>
+              A: +
+            </button>
+          </>
+        )
+      }
     }
-    const App = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <>
-          <ComponentA />
-          <div>B: {count}</div>
-          <button id='b-button' onClick={() => setCount(count + 1)}>
-            B: +
-          </button>
-        </>
+    const App = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <>
+            <ComponentA />
+            <div>B: {count}</div>
+            <button id='b-button' onClick={() => setCount(count + 1)}>
+              B: +
+            </button>
+          </>
+        )
+      }
     }
     render(<App />, root)
     expect(root.innerHTML).toBe(
@@ -1956,14 +2323,21 @@ describe('DOM', () => {
   it('switch child component', async () => {
     const Even = () => <p>Even</p>
     const Odd = () => <div>Odd</div>
-    const Counter = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          {count % 2 === 0 ? <Even /> : <Odd />}
-          <button onClick={() => setCount(count + 1)}>+</button>
-        </div>
+    const Counter = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <div>
+            {count % 2 === 0 ? <Even /> : <Odd />}
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -1978,20 +2352,27 @@ describe('DOM', () => {
   })
 
   it('add/remove/swap item', async () => {
-    const TodoApp = () => {
-      const [todos, setTodos] = useState(['a', 'b', 'c'])
-      return (
-        <div>
-          {todos.map((todo) => (
-            <div key={todo}>{todo}</div>
-          ))}
-          <button onClick={() => setTodos([...todos, 'd'])}>add</button>
-          <button onClick={() => setTodos(todos.slice(0, -1))}>remove</button>
-          <button onClick={() => setTodos([todos[0], todos[2], todos[1], todos[3] || ''])}>
-            swap
-          </button>
-        </div>
+    const TodoApp = (_props: {}, handle: Handle) => {
+      let todos = ['a', 'b', 'c']
+      const setTodos = stateSetter(
+        handle,
+        () => todos,
+        (value) => (todos = value)
       )
+      return () => {
+        return (
+          <div>
+            {todos.map((todo) => (
+              <div key={todo}>{todo}</div>
+            ))}
+            <button onClick={() => setTodos([...todos, 'd'])}>add</button>
+            <button onClick={() => setTodos(todos.slice(0, -1))}>remove</button>
+            <button onClick={() => setTodos([todos[0], todos[2], todos[1], todos[3] || ''])}>
+              swap
+            </button>
+          </div>
+        )
+      }
     }
     const app = <TodoApp />
     render(app, root)
@@ -2028,23 +2409,30 @@ describe('DOM', () => {
     }
 
     try {
-      const ListApp = () => {
-        const [items, setItems] = useState(() => Array.from({ length: 100 }, (_, i) => `item-${i}`))
-        return (
-          <div>
-            <ul>
-              {items.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-            <button id='reverse' onClick={() => setItems((prev) => [...prev].reverse())}>
-              reverse
-            </button>
-            <button id='update' onClick={() => setItems((prev) => [...prev])}>
-              update
-            </button>
-          </div>
+      const ListApp = (_props: {}, handle: Handle) => {
+        let items = (() => Array.from({ length: 100 }, (_, i) => `item-${i}`))()
+        const setItems = stateSetter(
+          handle,
+          () => items,
+          (value) => (items = value)
         )
+        return () => {
+          return (
+            <div>
+              <ul>
+                {items.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+              <button id='reverse' onClick={() => setItems((prev) => [...prev].reverse())}>
+                reverse
+              </button>
+              <button id='update' onClick={() => setItems((prev) => [...prev])}>
+                update
+              </button>
+            </div>
+          )
+        }
       }
 
       render(<ListApp />, root)
@@ -2073,18 +2461,32 @@ describe('DOM', () => {
 
   it('preserves keyed child identity and state when reordering', async () => {
     let reverse: () => void = () => {}
-    const Row = ({ id }: { id: string }) => {
-      const [count, setCount] = useState(0)
-      return (
-        <button data-id={id} onClick={() => setCount(count + 1)}>
-          {id}:{count}
-        </button>
+    const Row = (_props: { id: string }, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return ({ id }: { id: string }) => {
+        return (
+          <button data-id={id} onClick={() => setCount(count + 1)}>
+            {id}:{count}
+          </button>
+        )
+      }
     }
-    const App = () => {
-      const [ids, setIds] = useState(['a', 'b', 'c'])
-      reverse = () => setIds((ids) => [...ids].reverse())
-      return ids.map((id) => <Row key={id} id={id} />)
+    const App = (_props: {}, handle: Handle) => {
+      let ids = ['a', 'b', 'c']
+      const setIds = stateSetter(
+        handle,
+        () => ids,
+        (value) => (ids = value)
+      )
+      return () => {
+        reverse = () => setIds((ids) => [...ids].reverse())
+        return ids.map((id) => <Row key={id} id={id} />)
+      }
     }
 
     render(<App />, root)
@@ -2109,16 +2511,23 @@ describe('DOM', () => {
 
   it('reuses duplicate keyed children in their previous order', async () => {
     let rotate: () => void = () => {}
-    const Row = ({ label }: { label: string }) => {
-      const [initialLabel] = useState(label)
-      return <div>{`${label}:${initialLabel}`}</div>
+    const Row = (props: { label: string }) => {
+      const initialLabel = props.label
+      return ({ label }: { label: string }) => <div>{`${label}:${initialLabel}`}</div>
     }
-    const App = () => {
-      const [labels, setLabels] = useState(['other', 'first', 'second'])
-      rotate = () => setLabels(['first', 'second', 'other'])
-      return labels.map((label) => (
-        <Row key={label === 'other' ? 'other' : 'duplicate'} label={label} />
-      ))
+    const App = (_props: {}, handle: Handle) => {
+      let labels = ['other', 'first', 'second']
+      const setLabels = stateSetter(
+        handle,
+        () => labels,
+        (value) => (labels = value)
+      )
+      return () => {
+        rotate = () => setLabels(['first', 'second', 'other'])
+        return labels.map((label) => (
+          <Row key={label === 'other' ? 'other' : 'duplicate'} label={label} />
+        ))
+      }
     }
 
     render(<App />, root)
@@ -2159,14 +2568,28 @@ describe('DOM', () => {
     async ({ before, after, matches, statefulIndex, removedIndices }) => {
       let reorder: () => void = () => {}
       const Other = () => <button>Other</button>
-      const Row = () => {
-        const [count, setCount] = useState(0)
-        return <button onClick={() => setCount(count + 1)}>{count}</button>
+      const Row = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return () => {
+          return <button onClick={() => setCount(count + 1)}>{count}</button>
+        }
       }
-      const App = () => {
-        const [keys, setKeys] = useState<Array<number | string | undefined>>(before)
-        reorder = () => setKeys(after)
-        return keys.map((key) => (key === 'other' ? <Other /> : <Row key={key} />))
+      const App = (_props: {}, handle: Handle) => {
+        let keys: Array<number | string | undefined> = before
+        const setKeys = stateSetter<Array<number | string | undefined>>(
+          handle,
+          () => keys,
+          (value) => (keys = value)
+        )
+        return () => {
+          reorder = () => setKeys(after)
+          return keys.map((key) => (key === 'other' ? <Other /> : <Row key={key} />))
+        }
       }
 
       render(<App />, root)
@@ -2194,10 +2617,17 @@ describe('DOM', () => {
 
   it('preserves existing keyed children when prepending', async () => {
     let prepend: () => void = () => {}
-    const App = () => {
-      const [ids, setIds] = useState(['a', 'b'])
-      prepend = () => setIds(['x', 'a', 'b'])
-      return ids.map((id) => <div key={id}>{id}</div>)
+    const App = (_props: {}, handle: Handle) => {
+      let ids = ['a', 'b']
+      const setIds = stateSetter(
+        handle,
+        () => ids,
+        (value) => (ids = value)
+      )
+      return () => {
+        prepend = () => setIds(['x', 'a', 'b'])
+        return ids.map((id) => <div key={id}>{id}</div>)
+      }
     }
 
     render(<App />, root)
@@ -2215,14 +2645,21 @@ describe('DOM', () => {
     let removeMiddle: () => void = () => {}
     const cleanup = vi.fn()
     const ref = vi.fn().mockReturnValue(cleanup)
-    const App = () => {
-      const [ids, setIds] = useState(['a', 'b', 'c'])
-      removeMiddle = () => setIds(['a', 'c'])
-      return ids.map((id) => (
-        <div key={id} ref={id === 'b' ? ref : undefined}>
-          {id}
-        </div>
-      ))
+    const App = (_props: {}, handle: Handle) => {
+      let ids = ['a', 'b', 'c']
+      const setIds = stateSetter(
+        handle,
+        () => ids,
+        (value) => (ids = value)
+      )
+      return () => {
+        removeMiddle = () => setIds(['a', 'c'])
+        return ids.map((id) => (
+          <div key={id} ref={id === 'b' ? ref : undefined}>
+            {id}
+          </div>
+        ))
+      }
     }
 
     render(<App />, root)
@@ -2241,19 +2678,24 @@ describe('DOM', () => {
   it('cleans up removed keyed children in their previous order', async () => {
     let remove: () => void = () => {}
     const cleanedUp: string[] = []
-    const Row = ({ id }: { id: string }) => {
-      useLayoutEffect(
-        () => () => {
-          cleanedUp.push(id)
-        },
-        []
-      )
-      return <div>{id}</div>
+    const Row = (props: { id: string }, handle: Handle) => {
+      const initialId = props.id
+      handle.signal.addEventListener('abort', () => {
+        cleanedUp.push(initialId)
+      })
+      return ({ id }: { id: string }) => <div>{id}</div>
     }
-    const App = () => {
-      const [ids, setIds] = useState(['a', 'b', 'c', 'd'])
-      remove = () => setIds(['b'])
-      return ids.map((id) => <Row key={id} id={id} />)
+    const App = (_props: {}, handle: Handle) => {
+      let ids = ['a', 'b', 'c', 'd']
+      const setIds = stateSetter(
+        handle,
+        () => ids,
+        (value) => (ids = value)
+      )
+      return () => {
+        remove = () => setIds(['b'])
+        return ids.map((id) => <Row key={id} id={id} />)
+      }
     }
 
     render(<App />, root)
@@ -2269,18 +2711,25 @@ describe('DOM', () => {
 
   it('allows an unkeyed child to reuse a keyed child with the same tag', async () => {
     let removeKeyedSiblings: () => void = () => {}
-    const Row = ({ label }: { label: string }) => {
-      const [initialLabel] = useState(label)
-      return <div>{`${label}:${initialLabel}`}</div>
+    const Row = (props: { label: string }) => {
+      const initialLabel = props.label
+      return ({ label }: { label: string }) => <div>{`${label}:${initialLabel}`}</div>
     }
-    const App = () => {
-      const [showSingle, setShowSingle] = useState(false)
-      removeKeyedSiblings = () => setShowSingle(true)
-      return showSingle ? (
-        <Row label='replacement' />
-      ) : (
-        [<Row key='keyed' label='keyed' />, <Row label='unkeyed' />]
+    const App = (_props: {}, handle: Handle) => {
+      let showSingle = false
+      const setShowSingle = stateSetter(
+        handle,
+        () => showSingle,
+        (value) => (showSingle = value)
       )
+      return () => {
+        removeKeyedSiblings = () => setShowSingle(true)
+        return showSingle ? (
+          <Row label='replacement' />
+        ) : (
+          [<Row key='keyed' label='keyed' />, <Row label='unkeyed' />]
+        )
+      }
     }
 
     render(<App />, root)
@@ -2296,18 +2745,25 @@ describe('DOM', () => {
 
   it('preserves unkeyed elements and text when removing a leading sibling', async () => {
     let hideHeading: () => void = () => {}
-    const App = () => {
-      const [showHeading, setShowHeading] = useState(true)
-      hideHeading = () => setShowHeading(false)
-      return [
-        showHeading && <h2>Heading</h2>,
-        <p>First paragraph</p>,
-        'First text',
-        <span>First span</span>,
-        <p>Second paragraph</p>,
-        'Second text',
-        <span>Second span</span>,
-      ]
+    const App = (_props: {}, handle: Handle) => {
+      let showHeading = true
+      const setShowHeading = stateSetter(
+        handle,
+        () => showHeading,
+        (value) => (showHeading = value)
+      )
+      return () => {
+        hideHeading = () => setShowHeading(false)
+        return [
+          showHeading && <h2>Heading</h2>,
+          <p>First paragraph</p>,
+          'First text',
+          <span>First span</span>,
+          <p>Second paragraph</p>,
+          'Second text',
+          <span>Second span</span>,
+        ]
+      }
     }
 
     render(<App />, root)
@@ -2324,12 +2780,19 @@ describe('DOM', () => {
 
   it('resumes unkeyed matching after a keyed sibling consumes the next candidate', async () => {
     let reorder: () => void = () => {}
-    const App = () => {
-      const [updated, setUpdated] = useState(false)
-      reorder = () => setUpdated(true)
-      return updated
-        ? [<p>A</p>, <p key='b'>B</p>, <p>C</p>, <p>D</p>, <span>X</span>, <span>Y</span>]
-        : [<h2>Heading</h2>, <p key='a'>A</p>, <p key='b'>B</p>, <p>C</p>]
+    const App = (_props: {}, handle: Handle) => {
+      let updated = false
+      const setUpdated = stateSetter(
+        handle,
+        () => updated,
+        (value) => (updated = value)
+      )
+      return () => {
+        reorder = () => setUpdated(true)
+        return updated
+          ? [<p>A</p>, <p key='b'>B</p>, <p>C</p>, <p>D</p>, <span>X</span>, <span>Y</span>]
+          : [<h2>Heading</h2>, <p key='a'>A</p>, <p key='b'>B</p>, <p>C</p>]
+      }
     }
 
     render(<App />, root)
@@ -2346,10 +2809,17 @@ describe('DOM', () => {
 
   it('does not reuse children with NaN keys', async () => {
     let rerender: () => void = () => {}
-    const App = () => {
-      const [count, setCount] = useState(0)
-      rerender = () => setCount((count) => count + 1)
-      return <div key={Number.NaN}>{count}</div>
+    const App = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
+      )
+      return () => {
+        rerender = () => setCount((count) => count + 1)
+        return <div key={Number.NaN}>{count}</div>
+      }
     }
 
     render(<App />, root)
@@ -2364,24 +2834,31 @@ describe('DOM', () => {
   it('swap deferent type of child component', async () => {
     const Even = () => <p>Even</p>
     const Odd = () => <div>Odd</div>
-    const Counter = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <div>
-          {count % 2 === 0 ? (
-            <>
-              <Even />
-              <Odd />
-            </>
-          ) : (
-            <>
-              <Odd />
-              <Even />
-            </>
-          )}
-          <button onClick={() => setCount(count + 1)}>+</button>
-        </div>
+    const Counter = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <div>
+            {count % 2 === 0 ? (
+              <>
+                <Even />
+                <Odd />
+              </>
+            ) : (
+              <>
+                <Odd />
+                <Even />
+              </>
+            )}
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </div>
+        )
+      }
     }
     const app = <Counter />
     render(app, root)
@@ -2400,7 +2877,7 @@ describe('DOM', () => {
     expect(createElementSpy).not.toHaveBeenCalled()
   })
 
-  it('useState for unnamed function', async () => {
+  it('state for unnamed function', async () => {
     const Input = ({ label, onInput }: { label: string; onInput: (value: string) => void }) => {
       return (
         <div>
@@ -2411,15 +2888,22 @@ describe('DOM', () => {
         </div>
       )
     }
-    const Form = () => {
-      const [values, setValues] = useState<{ [key: string]: string }>({})
-      return (
-        <form>
-          <Input label='Name' onInput={(value) => setValues({ ...values, name: value })} />
-          <Input label='Email' onInput={(value) => setValues({ ...values, email: value })} />
-          <span>{JSON.stringify(values)}</span>
-        </form>
+    const Form = (_props: {}, handle: Handle) => {
+      let values: { [key: string]: string } = {}
+      const setValues = stateSetter<{ [key: string]: string }>(
+        handle,
+        () => values,
+        (value) => (values = value)
       )
+      return () => {
+        return (
+          <form>
+            <Input label='Name' onInput={(value) => setValues({ ...values, name: value })} />
+            <Input label='Email' onInput={(value) => setValues({ ...values, email: value })} />
+            <span>{JSON.stringify(values)}</span>
+          </form>
+        )
+      }
     }
     const app = <Form />
     render(app, root)
@@ -2442,27 +2926,41 @@ describe('DOM', () => {
     )
   })
 
-  it('useState for grand child function', async () => {
-    const GrandChild = () => {
-      const [count, setCount] = useState(0)
-      return (
-        <>
-          {count === 0 ? <p>Zero</p> : <span>Not Zero</span>}
-          <button onClick={() => setCount(count + 1)}>+</button>
-        </>
+  it('state for grand child function', async () => {
+    const GrandChild = (_props: {}, handle: Handle) => {
+      let count = 0
+      const setCount = stateSetter(
+        handle,
+        () => count,
+        (value) => (count = value)
       )
+      return () => {
+        return (
+          <>
+            {count === 0 ? <p>Zero</p> : <span>Not Zero</span>}
+            <button onClick={() => setCount(count + 1)}>+</button>
+          </>
+        )
+      }
     }
     const Child = () => {
       return <GrandChild />
     }
-    const App = () => {
-      const [show, setShow] = useState(false)
-      return (
-        <div>
-          {show && <Child />}
-          <button onClick={() => setShow(!show)}>toggle</button>
-        </div>
+    const App = (_props: {}, handle: Handle) => {
+      let show = false
+      const setShow = stateSetter(
+        handle,
+        () => show,
+        (value) => (show = value)
       )
+      return () => {
+        return (
+          <div>
+            {show && <Child />}
+            <button onClick={() => setShow(!show)}>toggle</button>
+          </div>
+        )
+      }
     }
     render(<App />, root)
     expect(root.innerHTML).toBe('<div><button>toggle</button></div>')
@@ -2498,91 +2996,7 @@ describe('DOM', () => {
     })
   })
 
-  describe('memo', () => {
-    it('simple', async () => {
-      let renderCount = 0
-      const Counter = ({ count }: { count: number }) => {
-        renderCount++
-        return (
-          <div>
-            <p>Count: {count}</p>
-          </div>
-        )
-      }
-      const MemoCounter = memo(Counter)
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>
-            <MemoCounter count={Math.min(count, 1)} />
-            <button onClick={() => setCount(count + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <App />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><div><p>Count: 0</p></div><button>+</button></div>')
-      expect(renderCount).toBe(1)
-      root.querySelector('button')?.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><div><p>Count: 1</p></div><button>+</button></div>')
-      expect(renderCount).toBe(2)
-      root.querySelector('button')?.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><div><p>Count: 1</p></div><button>+</button></div>')
-      expect(renderCount).toBe(2)
-    })
-
-    it('useState', async () => {
-      const Child = vi.fn(({ count }: { count: number }) => {
-        const [count2, setCount2] = useState(0)
-        return (
-          <>
-            <div>
-              {count} : {count2}
-            </div>
-            <button id='child-button' onClick={() => setCount2(count2 + 1)}>
-              Child +
-            </button>
-          </>
-        )
-      })
-      const MemoChild = memo(Child)
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <>
-            <button id='app-button' onClick={() => setCount(count + 1)}>
-              App +
-            </button>
-            <MemoChild count={Math.floor(count / 2)} />
-          </>
-        )
-      }
-      render(<App />, root)
-      expect(root.innerHTML).toBe(
-        '<button id="app-button">App +</button><div>0 : 0</div><button id="child-button">Child +</button>'
-      )
-      root.querySelector<HTMLButtonElement>('button#app-button')?.click()
-      await Promise.resolve()
-      expect(Child).toBeCalledTimes(1)
-      expect(root.innerHTML).toBe(
-        '<button id="app-button">App +</button><div>0 : 0</div><button id="child-button">Child +</button>'
-      )
-      root.querySelector<HTMLButtonElement>('button#app-button')?.click()
-      await Promise.resolve()
-      expect(Child).toBeCalledTimes(2)
-      expect(root.innerHTML).toBe(
-        '<button id="app-button">App +</button><div>1 : 0</div><button id="child-button">Child +</button>'
-      )
-      root.querySelector<HTMLButtonElement>('button#child-button')?.click()
-      await Promise.resolve()
-      expect(Child).toBeCalledTimes(3)
-      expect(root.innerHTML).toBe(
-        '<button id="app-button">App +</button><div>1 : 1</div><button id="child-button">Child +</button>'
-      )
-    })
-
+  describe('skip rendering the same element', () => {
     // The react compiler generates code like the following for memoization.
     it('react compiler', async () => {
       let renderCount = 0
@@ -2595,26 +3009,33 @@ describe('DOM', () => {
         )
       }
 
-      const App = () => {
-        const [cache] = useState<unknown[]>(() => [])
-        const [count, setCount] = useState(0)
-        const countForDisplay = Math.floor(count / 2)
-
-        let localCounter
-        if (cache[0] !== countForDisplay) {
-          localCounter = <Counter count={countForDisplay} />
-          cache[0] = countForDisplay
-          cache[1] = localCounter
-        } else {
-          localCounter = cache[1]
-        }
-
-        return (
-          <div>
-            {localCounter}
-            <button onClick={() => setCount(count + 1)}>+</button>
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        const cache: unknown[] = []
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          const countForDisplay = Math.floor(count / 2)
+
+          let localCounter
+          if (cache[0] !== countForDisplay) {
+            localCounter = <Counter count={countForDisplay} />
+            cache[0] = countForDisplay
+            cache[1] = localCounter
+          } else {
+            localCounter = cache[1]
+          }
+
+          return (
+            <div>
+              {localCounter}
+              <button onClick={() => setCount(count + 1)}>+</button>
+            </div>
+          )
+        }
       }
       const app = <App />
       render(app, root)
@@ -2635,9 +3056,16 @@ describe('DOM', () => {
         0,
         () => {},
       ])
-      const Container: FC<{ children: Child }> = ({ children }) => {
-        const [count, setCount] = useState(0)
-        return <Context.Provider value={[count, setCount]}>{children}</Context.Provider>
+      const Container = (_props: { children: Child }, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
+        )
+        return ({ children }: { children: Child }) => {
+          return <Context.Provider value={[count, setCount]}>{children}</Context.Provider>
+        }
       }
       const Content = () => {
         const [count, setCount] = useContext(Context)
@@ -2661,609 +3089,18 @@ describe('DOM', () => {
     })
   })
 
-  describe('useRef', async () => {
-    it('types: non-null initial value returns RefObject<T>', () => {
-      const ref = useRef(new Map<string, number>())
-      // .current is non-nullable; this line would not type-check without the overload
-      ref.current.set('a', 1)
-      expect(ref.current.get('a')).toBe(1)
-    })
-
-    it('types: null initial value returns RefObject<T | null>', () => {
-      const ref = useRef<HTMLDivElement>(null)
-      expect(ref.current).toBeNull()
-    })
-
-    it('types: undefined initial value returns RefObject<T | undefined>', () => {
-      const ref = useRef<number>(undefined)
-      expect(ref.current).toBeUndefined()
-      ref.current = 1
-      expect(ref.current).toBe(1)
-    })
-
+  describe('jsx', () => {
     it('simple', async () => {
-      const Input = ({
-        label,
-        ref,
-      }: {
-        label: string
-        ref: RefObject<HTMLInputElement | null>
-      }) => {
-        return (
-          <div>
-            <label>{label}</label>
-            <input ref={ref} />
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
-      }
-      const Form = () => {
-        const [values, setValues] = useState<{ [key: string]: string }>({})
-        const nameRef = useRef<HTMLInputElement>(null)
-        const emailRef = useRef<HTMLInputElement>(null)
-        return (
-          <form>
-            <Input label='Name' ref={nameRef} />
-            <Input label='Email' ref={emailRef} />
-            <button
-              onClick={(ev: Event) => {
-                ev.preventDefault()
-                setValues({
-                  name: nameRef.current?.value || '',
-                  email: emailRef.current?.value || '',
-                })
-              }}
-            >
-              serialize
-            </button>
-            <span>{JSON.stringify(values)}</span>
-          </form>
-        )
-      }
-      const app = <Form />
-      render(app, root)
-      expect(root.innerHTML).toBe(
-        '<form><div><label>Name</label><input></div><div><label>Email</label><input></div><button>serialize</button><span>{}</span></form>'
-      )
-      const [nameInput, emailInput] = root.querySelectorAll('input')
-      nameInput.value = 'John'
-      emailInput.value = 'john@example.com'
-      const [button] = root.querySelectorAll('button')
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe(
-        '<form><div><label>Name</label><input></div><div><label>Email</label><input></div><button>serialize</button><span>{"name":"John","email":"john@example.com"}</span></form>'
-      )
-    })
-
-    it('update current', async () => {
-      const App = () => {
-        const [, setState] = useState(0)
-        const ref = useRef<boolean>(false)
-        return (
-          <>
-            <button
-              onClick={() => {
-                setState((c) => c + 1)
-                ref.current = true
-              }}
-            >
-              update
-            </button>
-            <span>{String(ref.current)}</span>
-          </>
-        )
-      }
-      const app = <App />
-      render(app, root)
-      expect(root.innerHTML).toBe('<button>update</button><span>false</span>')
-      root.querySelector('button')?.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<button>update</button><span>true</span>')
-    })
-  })
-
-  describe('useEffect', () => {
-    it('simple', async () => {
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        useEffect(() => {
-          setCount(count + 1)
-        }, [])
-        return <div>{count}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await new Promise((resolve) => setTimeout(resolve))
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>1</div>')
-    })
-
-    it('multiple', async () => {
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        useEffect(() => {
-          setCount((c) => c + 1)
-        }, [])
-        useEffect(() => {
-          setCount((c) => c + 1)
-        }, [])
-        return <div>{count}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await new Promise((resolve) => setTimeout(resolve))
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>2</div>')
-    })
-
-    it('cleanup', async () => {
-      const Child = ({ parent }: { parent: RefObject<HTMLElement | null> }) => {
-        useEffect(() => {
-          return () => {
-            parent.current?.setAttribute('data-cleanup', 'true')
-          }
-        }, [])
-        return <div>Child</div>
-      }
-      const Parent = () => {
-        const [show, setShow] = useState(true)
-        const ref = useRef<HTMLElement>(null)
-        return (
-          <div ref={ref}>
-            {show && <Child parent={ref} />}
-            <button onClick={() => setShow(false)}>hide</button>
-          </div>
-        )
-      }
-      const app = <Parent />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><div>Child</div><button>hide</button></div>')
-      await new Promise((resolve) => setTimeout(resolve))
-      const [button] = root.querySelectorAll('button')
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div data-cleanup="true"><button>hide</button></div>')
-    })
-
-    it('cleanup for deps', async () => {
-      let effectCount = 0
-      let cleanupCount = 0
-
-      const App = () => {
-        const [count, setCount] = useState(0)
-        const [count2, setCount2] = useState(0)
-        useEffect(() => {
-          effectCount++
-          return () => {
-            cleanupCount++
-          }
-        }, [count])
-        return (
-          <div>
-            <p>{count}</p>
-            <p>{count2}</p>
-            <button onClick={() => setCount(count + 1)}>+</button>
-            <button onClick={() => setCount2(count2 + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <App />
-      render(app, root)
-      await new Promise((resolve) => setTimeout(resolve))
-      expect(effectCount).toBe(1)
-      expect(cleanupCount).toBe(0)
-      root.querySelectorAll('button')[0].click() // count++
-      await Promise.resolve()
-      await new Promise((resolve) => setTimeout(resolve))
-      expect(effectCount).toBe(2)
-      expect(cleanupCount).toBe(1)
-      root.querySelectorAll('button')[1].click() // count2++
-      await Promise.resolve()
-      expect(effectCount).toBe(2)
-      expect(cleanupCount).toBe(1)
-    })
-  })
-
-  describe('useLayoutEffect', () => {
-    it('simple', async () => {
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        useLayoutEffect(() => {
-          setCount(count + 1)
-        }, [])
-        return <div>{count}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>1</div>')
-    })
-
-    it('multiple', async () => {
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        useLayoutEffect(() => {
-          setCount((c) => c + 1)
-        }, [])
-        useLayoutEffect(() => {
-          setCount((c) => c + 1)
-        }, [])
-        return <div>{count}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>2</div>')
-    })
-
-    it('cleanup', async () => {
-      const Child = ({ parent }: { parent: RefObject<HTMLElement | null> }) => {
-        useLayoutEffect(() => {
-          return () => {
-            parent.current?.setAttribute('data-cleanup', 'true')
-          }
-        }, [])
-        return <div>Child</div>
-      }
-      const Parent = () => {
-        const [show, setShow] = useState(true)
-        const ref = useRef<HTMLElement>(null)
-        return (
-          <div ref={ref}>
-            {show && <Child parent={ref} />}
-            <button onClick={() => setShow(false)}>hide</button>
-          </div>
-        )
-      }
-      const app = <Parent />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><div>Child</div><button>hide</button></div>')
-      const [button] = root.querySelectorAll('button')
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div data-cleanup="true"><button>hide</button></div>')
-    })
-
-    it('cleanup for deps', async () => {
-      let effectCount = 0
-      let cleanupCount = 0
-
-      const App = () => {
-        const [count, setCount] = useState(0)
-        const [count2, setCount2] = useState(0)
-        useLayoutEffect(() => {
-          effectCount++
-          return () => {
-            cleanupCount++
-          }
-        }, [count])
-        return (
-          <div>
-            <p>{count}</p>
-            <p>{count2}</p>
-            <button onClick={() => setCount(count + 1)}>+</button>
-            <button onClick={() => setCount2(count2 + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <App />
-      render(app, root)
-      expect(effectCount).toBe(1)
-      expect(cleanupCount).toBe(0)
-      root.querySelectorAll('button')[0].click() // count++
-      await Promise.resolve()
-      expect(effectCount).toBe(2)
-      expect(cleanupCount).toBe(1)
-      root.querySelectorAll('button')[1].click() // count2++
-      await Promise.resolve()
-      expect(effectCount).toBe(2)
-      expect(cleanupCount).toBe(1)
-    })
-  })
-
-  describe('useInsertionEffect', () => {
-    it('simple', async () => {
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        useInsertionEffect(() => {
-          setCount(count + 1)
-        }, [])
-        return <div>{count}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>1</div>')
-    })
-
-    it('multiple', async () => {
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        useInsertionEffect(() => {
-          setCount((c) => c + 1)
-        }, [])
-        useInsertionEffect(() => {
-          setCount((c) => c + 1)
-        }, [])
-        return <div>{count}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>2</div>')
-    })
-
-    it('with useLayoutEffect', async () => {
-      const Counter = () => {
-        const [data, setData] = useState<string[]>([])
-        useLayoutEffect(() => {
-          setData((d) => [...d, 'useLayoutEffect'])
-        }, [])
-        useInsertionEffect(() => {
-          setData((d) => [...d, 'useInsertionEffect'])
-        }, [])
-        return <div>{data.join(',')}</div>
-      }
-      const app = <Counter />
-      render(app, root)
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div>useInsertionEffect,useLayoutEffect</div>')
-    })
-
-    it('cleanup', async () => {
-      const Child = ({ parent }: { parent: RefObject<HTMLElement | null> }) => {
-        useInsertionEffect(() => {
-          return () => {
-            parent.current?.setAttribute('data-cleanup', 'true')
-          }
-        }, [])
-        return <div>Child</div>
-      }
-      const Parent = () => {
-        const [show, setShow] = useState(true)
-        const ref = useRef<HTMLElement>(null)
-        return (
-          <div ref={ref}>
-            {show && <Child parent={ref} />}
-            <button onClick={() => setShow(false)}>hide</button>
-          </div>
-        )
-      }
-      const app = <Parent />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><div>Child</div><button>hide</button></div>')
-      const [button] = root.querySelectorAll('button')
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div data-cleanup="true"><button>hide</button></div>')
-    })
-
-    it('cleanup for deps', async () => {
-      let effectCount = 0
-      let cleanupCount = 0
-
-      const App = () => {
-        const [count, setCount] = useState(0)
-        const [count2, setCount2] = useState(0)
-        useInsertionEffect(() => {
-          effectCount++
-          return () => {
-            cleanupCount++
-          }
-        }, [count])
-        return (
-          <div>
-            <p>{count}</p>
-            <p>{count2}</p>
-            <button onClick={() => setCount(count + 1)}>+</button>
-            <button onClick={() => setCount2(count2 + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <App />
-      render(app, root)
-      expect(effectCount).toBe(1)
-      expect(cleanupCount).toBe(0)
-      root.querySelectorAll('button')[0].click() // count++
-      await Promise.resolve()
-      expect(effectCount).toBe(2)
-      expect(cleanupCount).toBe(1)
-      root.querySelectorAll('button')[1].click() // count2++
-      await Promise.resolve()
-      expect(effectCount).toBe(2)
-      expect(cleanupCount).toBe(1)
-    })
-  })
-
-  describe('useCallback', () => {
-    it('deferent callbacks', async () => {
-      const callbackSet = new Set<Function>()
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        const increment = useCallback(() => {
-          setCount(count + 1)
-        }, [count])
-        callbackSet.add(increment)
-        return (
-          <div>
-            <p>{count}</p>
-            <button onClick={increment}>+</button>
-          </div>
-        )
-      }
-      const app = <Counter />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><p>0</p><button>+</button></div>')
-      const button = root.querySelector('button') as HTMLButtonElement
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><p>1</p><button>+</button></div>')
-      expect(callbackSet.size).toBe(2)
-    })
-
-    it('same callback', async () => {
-      const callbackSet = new Set<Function>()
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        const increment = useCallback(() => {
-          setCount(count + 1)
-        }, [count])
-        callbackSet.add(increment)
-
-        const [count2, setCount2] = useState(0)
-        return (
-          <div>
-            <p>{count}</p>
-            <button onClick={increment}>+</button>
-            <p>{count2}</p>
-            <button onClick={() => setCount2(count2 + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <Counter />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><p>0</p><button>+</button><p>0</p><button>+</button></div>')
-      const [, button] = root.querySelectorAll('button')
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><p>0</p><button>+</button><p>1</p><button>+</button></div>')
-      expect(callbackSet.size).toBe(1)
-    })
-
-    it('deferent callbacks', async () => {
-      const callbackSet = new Set<Function>()
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        const double = useCallback((input: number): number => {
-          return input * 2
-        }, [])
-        callbackSet.add(double)
-        return (
-          <div>
-            <p>{double(count)}</p>
-            <button onClick={() => setCount((c) => c + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <Counter />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><p>0</p><button>+</button></div>')
-      const button = root.querySelector('button') as HTMLButtonElement
-      button.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><p>2</p><button>+</button></div>')
-      expect(callbackSet.size).toBe(1)
-    })
-  })
-
-  describe('useMemo', () => {
-    it('simple', async () => {
-      let factoryCalled = 0
-      const Counter = () => {
-        const [count, setCount] = useState(0)
-        const [count2, setCount2] = useState(0)
-        const memo = useMemo(() => {
-          factoryCalled++
-          return count + 1
-        }, [count])
-        return (
-          <div>
-            <p>{count}</p>
-            <p>{count2}</p>
-            <p>{memo}</p>
-            <button onClick={() => setCount(count + 1)}>+</button>
-            <button onClick={() => setCount2(count2 + 1)}>+</button>
-          </div>
-        )
-      }
-      const app = <Counter />
-      render(app, root)
-      expect(root.innerHTML).toBe(
-        '<div><p>0</p><p>0</p><p>1</p><button>+</button><button>+</button></div>'
-      )
-      expect(factoryCalled).toBe(1)
-      root.querySelectorAll('button')[0].click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe(
-        '<div><p>1</p><p>0</p><p>2</p><button>+</button><button>+</button></div>'
-      )
-      expect(factoryCalled).toBe(2)
-      root.querySelectorAll('button')[1].click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe(
-        '<div><p>1</p><p>1</p><p>2</p><button>+</button><button>+</button></div>'
-      )
-      expect(factoryCalled).toBe(2)
-    })
-  })
-
-  describe('isValidElement', () => {
-    it('valid', () => {
-      expect(isValidElement(<div />)).toBe(true)
-    })
-
-    it('invalid', () => {
-      expect(isValidElement({})).toBe(false)
-    })
-  })
-
-  describe('createElement', () => {
-    it('simple', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>{createElement('p', { onClick: () => setCount(count + 1) }, String(count))}</div>
-        )
-      }
-      const app = <App />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><p>0</p></div>')
-      root.querySelector('p')?.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><p>1</p></div>')
-    })
-
-    it('title', async () => {
-      const App = () => {
-        return <div>{createElement('title', {}, 'Hello')}</div>
-      }
-      const app = <App />
-      render(app, root)
-      expect(document.head.innerHTML).toBe('<title>Hello</title>')
-      expect(root.innerHTML).toBe('<div></div>')
-    })
-  })
-
-  describe('dom-specific createElement', () => {
-    it('simple', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return <div>{createElementForDom('p', { onClick: () => setCount(count + 1) }, count)}</div>
-      }
-      const app = <App />
-      render(app, root)
-      expect(root.innerHTML).toBe('<div><p>0</p></div>')
-      root.querySelector('p')?.click()
-      await Promise.resolve()
-      expect(root.innerHTML).toBe('<div><p>1</p></div>')
-    })
-
-    it('title', async () => {
-      const App = () => {
-        return <div>{createElementForDom('title', {}, 'Hello')}</div>
-      }
-      const app = <App />
-      render(app, root)
-      expect(document.head.innerHTML).toBe('<title>Hello</title>')
-      expect(root.innerHTML).toBe('<div></div>')
-    })
-  })
-
-  describe('cloneElement', () => {
-    it('simple', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return <div>{cloneElement(<p>{count}</p>, { onClick: () => setCount(count + 1) })}</div>
+        return () => {
+          return <div>{jsx('p', { onClick: () => setCount(count + 1) }, String(count))}</div>
+        }
       }
       const app = <App />
       render(app, root)
@@ -3274,13 +3111,18 @@ describe('DOM', () => {
     })
   })
 
-  describe('dom-specific cloneElement', () => {
+  describe('dom-specific jsx', () => {
     it('simple', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>{cloneElementForDom(<p>{count}</p>, { onClick: () => setCount(count + 1) })}</div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return <div>{jsxForDom('p', { onClick: () => setCount(count + 1) }, count)}</div>
+        }
       }
       const app = <App />
       render(app, root)
@@ -3293,14 +3135,21 @@ describe('DOM', () => {
 
   describe('flushSync', () => {
     it('simple', async () => {
-      const SubApp = ({ id }: { id: string }) => {
-        const [count, setCount] = useState(0)
-        return (
-          <div id={id}>
-            <p>{count}</p>
-            <button onClick={() => setCount(count + 1)}>+</button>
-          </div>
+      const SubApp = (_props: { id: string }, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return ({ id }: { id: string }) => {
+          return (
+            <div id={id}>
+              <p>{count}</p>
+              <button onClick={() => setCount(count + 1)}>+</button>
+            </div>
+          )
+        }
       }
       const App = () => {
         return (
@@ -3331,14 +3180,21 @@ describe('DOM', () => {
 
   describe('createPortal', () => {
     it('simple', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>
-            <button onClick={() => setCount(count + 1)}>+</button>
-            {count <= 1 && createPortal(<p>{count}</p>, document.body)}
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return (
+            <div>
+              <button onClick={() => setCount(count + 1)}>+</button>
+              {count <= 1 && createPortal(<p>{count}</p>, document.body)}
+            </div>
+          )
+        }
       }
       const app = <App />
       render(app, root)
@@ -3358,17 +3214,24 @@ describe('DOM', () => {
     })
 
     it('update', async () => {
-      const App = () => {
-        const [count, setCount] = useState(0)
-        return (
-          <div>
-            {createPortal(<p>{count}</p>, document.body)}
-            <button onClick={() => setCount(count + 1)}>+</button>
-            <div>
-              <p>{count}</p>
-            </div>
-          </div>
+      const App = (_props: {}, handle: Handle) => {
+        let count = 0
+        const setCount = stateSetter(
+          handle,
+          () => count,
+          (value) => (count = value)
         )
+        return () => {
+          return (
+            <div>
+              {createPortal(<p>{count}</p>, document.body)}
+              <button onClick={() => setCount(count + 1)}>+</button>
+              <div>
+                <p>{count}</p>
+              </div>
+            </div>
+          )
+        }
       }
       const app = <App />
       render(app, root)
@@ -3413,18 +3276,13 @@ describe('DOM', () => {
     it('title element', () => {
       const App = () => {
         return (
-          <>
-            <title>Document Title</title>
-            <svg>
-              <title>SVG Title</title>
-            </svg>
-          </>
+          <svg>
+            <title>SVG Title</title>
+          </svg>
         )
       }
       render(<App />, root)
-      expect(document.head.innerHTML).toBe('<title>Document Title</title>')
       expect(root.innerHTML).toBe('<svg><title>SVG Title</title></svg>')
-      expect(document.querySelector('title')).toBeInstanceOf(dom.window.HTMLTitleElement)
       expect(document.querySelector('svg title')).toBeInstanceOf(dom.window.SVGTitleElement)
     })
 
@@ -3618,64 +3476,6 @@ describe('DOM', () => {
       expect(createElementSpy).not.toHaveBeenCalled()
       expect(createElementNSSpy).toHaveBeenCalledWith('http://www.w3.org/1998/Math/MathML', 'math')
       expect(createElementNSSpy).toHaveBeenCalledWith('http://www.w3.org/1998/Math/MathML', 'mrow')
-    })
-  })
-})
-
-describe('jsx', () => {
-  it('exported as an alias of createElement', () => {
-    expect(jsx).toBeDefined()
-    expect(jsx('div', {}, 'Hello')).toBeInstanceOf(Object)
-  })
-})
-
-describe('version', () => {
-  it('should be defined with semantic versioning format', () => {
-    expect(version).toMatch(/^\d+\.\d+\.\d+-hono-jsx$/)
-  })
-})
-
-describe('default export', () => {
-  ;[
-    'version',
-    'memo',
-    'Fragment',
-    'isValidElement',
-    'createElement',
-    'cloneElement',
-    'ErrorBoundary',
-    'createContext',
-    'useContext',
-    'useState',
-    'useEffect',
-    'useRef',
-    'useCallback',
-    'useReducer',
-    'useDebugValue',
-    'createRef',
-    'forwardRef',
-    'useImperativeHandle',
-    'useSyncExternalStore',
-    'use',
-    'startTransition',
-    'useTransition',
-    'useDeferredValue',
-    'startViewTransition',
-    'useViewTransition',
-    'useActionState',
-    'useFormStatus',
-    'useOptimistic',
-    'useMemo',
-    'useLayoutEffect',
-    'Suspense',
-    'Fragment',
-    'flushSync',
-    'createPortal',
-    'StrictMode',
-  ].forEach((key) => {
-    it(key, () => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      expect((DefaultExport as any)[key]).toBeDefined()
     })
   })
 })

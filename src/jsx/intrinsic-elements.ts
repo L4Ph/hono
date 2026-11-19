@@ -256,7 +256,7 @@ export namespace JSX {
     popovertargetaction?: HTMLAttributePopoverTargetAction | undefined
 
     // React 19 compatibility
-    formAction?: string | Function | undefined
+    formAction?: string | undefined
   }
 
   interface CanvasHTMLAttributes extends HTMLAttributes {
@@ -323,7 +323,7 @@ export namespace JSX {
     target?: HTMLAttributeAnchorTarget | undefined
 
     // React 19 compatibility
-    action?: string | Function | undefined
+    action?: string | undefined
   }
 
   interface HtmlHTMLAttributes extends HTMLAttributes {
@@ -482,7 +482,7 @@ export namespace JSX {
     popovertargetaction?: HTMLAttributePopoverTargetAction | undefined
 
     // React 19 compatibility
-    formAction?: string | Function | undefined
+    formAction?: string | undefined
   }
 
   interface KeygenHTMLAttributes extends HTMLAttributes {

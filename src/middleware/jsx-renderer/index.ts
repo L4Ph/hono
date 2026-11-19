@@ -6,8 +6,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { Context, PropsForRenderer } from '../../context'
 import { html, raw } from '../../helper/html'
-import { Fragment, createContext, jsx, useContext } from '../../jsx'
+import { Fragment, jsx } from '../../jsx'
 import type { FC, Context as JSXContext, JSXNode, PropsWithChildren } from '../../jsx'
+import { createContext, useContext } from '../../jsx/context'
 import { renderToReadableStream } from '../../jsx/streaming'
 import type { Env, Input, MiddlewareHandler } from '../../types'
 
@@ -127,7 +128,7 @@ export const jsxRenderer = <E extends Env = Env>(
   }
 
 /**
- * useRequestContext for Hono.
+ * getRequestContext for Hono.
  *
  * @template E - The environment type.
  * @template P - The parameter type.
@@ -137,7 +138,7 @@ export const jsxRenderer = <E extends Env = Env>(
  * @example
  * ```ts
  * const RequestUrlBadge: FC = () => {
- *   const c = useRequestContext()
+ *   const c = getRequestContext()
  *   return <b>{c.req.url}</b>
  * }
  *
@@ -150,7 +151,7 @@ export const jsxRenderer = <E extends Env = Env>(
  * })
  * ```
  */
-export const useRequestContext = <
+export const getRequestContext = <
   E extends Env = any,
   P extends string = any,
   I extends Input = {},

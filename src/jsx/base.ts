@@ -1,7 +1,7 @@
 import { raw } from '../helper/html'
 import { escapeToBuffer, resolveCallbackSync, stringBufferToString } from '../utils/html'
 import type { HtmlEscaped, HtmlEscapedString, StringBufferWithCallbacks } from '../utils/html'
-import { DOM_RENDERER, DOM_MEMO } from './constants'
+import { DOM_RENDERER } from './constants'
 import {
   captureRenderContext,
   createContext,
@@ -422,51 +422,6 @@ export const jsxFn = (tag: string | Function, props: Props, children: Child[]): 
   }
 }
 
-export const shallowEqual = (a: Props, b: Props): boolean => {
-  if (a === b) {
-    return true
-  }
-
-  const aKeys = Object.keys(a).sort()
-  const bKeys = Object.keys(b).sort()
-  if (aKeys.length !== bKeys.length) {
-    return false
-  }
-
-  for (let i = 0, len = aKeys.length; i < len; i++) {
-    if (
-      aKeys[i] === 'children' &&
-      bKeys[i] === 'children' &&
-      !a.children?.length &&
-      !b.children?.length
-    ) {
-      continue
-    } else if (a[aKeys[i]] !== b[aKeys[i]]) {
-      return false
-    }
-  }
-
-  return true
-}
-
-export type MemorableFC<T> = FC<T> & {
-  [DOM_MEMO]: (prevProps: Readonly<T>, nextProps: Readonly<T>) => boolean
-}
-export const memo = <T>(
-  component: FC<T>,
-  propsAreEqual: (prevProps: Readonly<T>, nextProps: Readonly<T>) => boolean = shallowEqual
-): FC<T> => {
-  const wrapper: MemorableFC<T> = ((props: T) => component(props)) as MemorableFC<T>
-
-  // This function is for toString(), but it can also be used for DOM renderer.
-  // So, set DOM_MEMO and DOM_RENDERER for DOM renderer.
-  wrapper[DOM_MEMO] = propsAreEqual
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ;(wrapper as any)[DOM_RENDERER] = component
-
-  return wrapper as FC<T>
-}
-
 export const Fragment = ({
   children,
 }: {
@@ -481,28 +436,3 @@ export const Fragment = ({
     Array.isArray(children) ? children : children ? [children] : []
   ) as never
 }
-
-export const isValidElement = (element: unknown): element is JSXNode => {
-  return !!(element && typeof element === 'object' && 'tag' in element && 'props' in element)
-}
-
-export const cloneElement = <T extends JSXNode | JSX.Element>(
-  element: T,
-  props: Partial<Props>,
-  ...children: Child[]
-): T => {
-  let childrenToClone
-  if (children.length > 0) {
-    childrenToClone = children
-  } else {
-    const c = (element as JSXNode).props.children
-    childrenToClone = Array.isArray(c) ? c : [c]
-  }
-  return jsx(
-    (element as JSXNode).tag,
-    { ...(element as JSXNode).props, ...props },
-    ...childrenToClone
-  ) as T
-}
-
-export const reactAPICompatVersion = '19.0.0-hono-jsx'

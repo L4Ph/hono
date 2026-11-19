@@ -165,17 +165,9 @@
       "types": "./dist/jsx/dom/jsx-runtime.d.ts",
       "default": "./dist/jsx/dom/jsx-runtime.js"
     },
-    "./jsx/dom/client": {
-      "types": "./dist/jsx/dom/client.d.ts",
-      "default": "./dist/jsx/dom/client.js"
-    },
     "./jsx/dom/css": {
       "types": "./dist/jsx/dom/css.d.ts",
       "default": "./dist/jsx/dom/css.js"
-    },
-    "./jsx/dom/server": {
-      "types": "./dist/jsx/dom/server.d.ts",
-      "default": "./dist/jsx/dom/server.js"
     },
     "./jwt": {
       "types": "./dist/middleware/jwt/index.d.ts",

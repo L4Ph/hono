@@ -3,7 +3,6 @@ import type { HtmlEscapedCallback, HtmlEscapedString } from '../../utils/html'
 import { JSXNode, getNameSpaceContext, renderChildren } from '../base'
 import type { Child, Props } from '../base'
 import { toArray } from '../children'
-import { PERMALINK } from '../constants'
 import { useContext } from '../context'
 import type { IntrinsicElements } from '../intrinsic-elements'
 import type { FC, PropsWithChildren } from '../types'
@@ -175,36 +174,3 @@ export const meta: FC<PropsWithChildren> = ({ children, ...props }) => {
   }
   return documentMetadataTag('meta', children, props, false)
 }
-
-const newJSXNode = (tag: string, { children, ...props }: PropsWithChildren<unknown>) =>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  new JSXNode(tag, props, toArray(children ?? []) as Child[]) as any
-export const form: FC<
-  PropsWithChildren<{
-    action?: Function | string
-    method?: 'get' | 'post'
-  }>
-> = (props) => {
-  if (typeof props.action === 'function') {
-    props.action = PERMALINK in props.action ? (props.action[PERMALINK] as string) : undefined
-  }
-  return newJSXNode('form', props)
-}
-
-const formActionableElement = (
-  tag: string,
-  props: PropsWithChildren<{
-    formAction?: Function | string
-  }>
-) => {
-  if (typeof props.formAction === 'function') {
-    props.formAction =
-      PERMALINK in props.formAction ? (props.formAction[PERMALINK] as string) : undefined
-  }
-  return newJSXNode(tag, props)
-}
-
-export const input: (props: PropsWithChildren) => unknown = (props) =>
-  formActionableElement('input', props)
-export const button: (props: PropsWithChildren) => unknown = (props) =>
-  formActionableElement('button', props)

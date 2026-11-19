@@ -5,7 +5,6 @@ import type { Child, JSXNode } from './base'
 import type { JSX } from './intrinsic-elements'
 
 export type { Child, JSXNode, FC } from './base'
-export type { RefObject } from './hooks'
 export type { Context } from './context'
 
 /**
@@ -32,6 +31,7 @@ export interface Handle {
   readonly signal: AbortSignal
 }
 
+export type RefObject<T> = { current: T }
 export type PropsWithChildren<P = unknown> = P & { children?: Child | undefined }
 export type CSSProperties = JSX.CSSProperties
 

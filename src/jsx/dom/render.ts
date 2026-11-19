@@ -1,21 +1,19 @@
-import type { Child, FC, JSXNode, Props, MemorableFC } from '../base'
+import type { Child, FC, JSXNode, Props } from '../base'
 import { toArray } from '../children'
-import {
-  DOM_ERROR_HANDLER,
-  DOM_INTERNAL_TAG,
-  DOM_MEMO,
-  DOM_RENDERER,
-  DOM_STASH,
-} from '../constants'
+import { DOM_ERROR_HANDLER, DOM_INTERNAL_TAG, DOM_RENDERER, DOM_STASH } from '../constants'
 import type { Context as JSXContext } from '../context'
 import { globalContexts as globalJSXContexts, useContext } from '../context'
-import type { EffectData } from '../hooks'
-import { STASH_EFFECT } from '../hooks'
+import { domRenderers } from '../intrinsic-element/common'
 import type { Handle } from '../types'
 import { normalizeIntrinsicElementKey, styleObjectForEach } from '../utils'
 import { createContext } from './context' // import dom-specific versions
 
 const HONO_PORTAL_ELEMENT = '_hp'
+
+// `hono/jsx` hoists these tags into the head on the server. The client renders them as they are.
+for (const tag of ['title', 'script', 'style', 'link', 'meta']) {
+  domRenderers[tag] = (props: Props) => ({ tag, type: tag, props, ref: props.ref })
+}
 
 const eventAliasMap: Record<string, string> = {
   Change: 'Input',
@@ -63,9 +61,8 @@ export type NodeObject = {
   h?: HandleState // state of a stateful component
   [DOM_STASH]:
     | [
-        number, // current hook index
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        any[][], // stash for hooks
+        number, // unused
+        unknown[], // unused
         LocalJSXContexts, // context
         [Context, Function, NodeObject], // [context, error handler, node] for closest error boundary or suspense
       ]
@@ -111,8 +108,6 @@ export type Context =
   | [PendingType, boolean]
   | [PendingType]
   | []
-
-export const buildDataStack: [Context, Node][] = []
 
 const refCleanupMap: WeakMap<Element, () => void> = new WeakMap()
 
@@ -302,9 +297,7 @@ const createHandleState = (node: NodeObject): HandleState => {
   return state
 }
 
-const invokeTag = (context: Context, node: NodeObject): Child[] => {
-  node[DOM_STASH][0] = 0
-  buildDataStack.push([context, node])
+const invokeTag = (node: NodeObject): Child[] => {
   const func = (node.tag as HasRenderToDom)[DOM_RENDERER] || node.tag
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const props = (func as any).defaultProps
@@ -314,32 +307,27 @@ const invokeTag = (context: Context, node: NodeObject): Child[] => {
         ...node.props,
       }
     : node.props
-  try {
-    if (node.h?.r) {
-      return [node.h.r(props)]
-    }
-    // only a component that declares a handle gets one
-    const res: unknown = (func as Function).call(
-      null,
-      props,
-      func.length > 1 ? (node.h ||= createHandleState(node)).u : undefined
-    )
-    if (typeof res === 'function') {
-      ;(node.h ||= createHandleState(node)).r = res as (props: Props) => Child
-      return [res(props) as Child]
-    }
-    return [res as Child]
-  } finally {
-    buildDataStack.pop()
+  if (node.h?.r) {
+    return [node.h.r(props)]
   }
+  // only a component that declares a handle gets one
+  const res: unknown = (func as Function).call(
+    null,
+    props,
+    func.length > 1 ? (node.h ||= createHandleState(node)).u : undefined
+  )
+  if (typeof res === 'function') {
+    ;(node.h ||= createHandleState(node)).r = res as (props: Props) => Child
+    return [res(props) as Child]
+  }
+  return [res as Child]
 }
 
 const getNextChildren = (
   node: NodeObject,
   container: Container,
   nextChildren: Node[],
-  childrenToRemove: Node[],
-  callbacks: EffectData[]
+  childrenToRemove: Node[]
 ): void => {
   if (node.vR?.length) {
     childrenToRemove.push(...node.vR)
@@ -347,7 +335,6 @@ const getNextChildren = (
     delete (node as any).vR
   }
   if (typeof node.tag === 'function') {
-    node[DOM_STASH][1][STASH_EFFECT]?.forEach((data: EffectData) => callbacks.push(data))
     if (node.h?.q.length) {
       // a microtask, so that the tasks run after the whole tree is attached
       if (!taskQueue.length) {
@@ -363,7 +350,7 @@ const getNextChildren = (
       if (typeof child.tag === 'function' || child.tag === '') {
         child.c = container
         const currentNextChildrenIndex = nextChildren.length
-        getNextChildren(child, container, nextChildren, childrenToRemove, callbacks)
+        getNextChildren(child, container, nextChildren, childrenToRemove)
         if (child.s) {
           for (let i = currentNextChildrenIndex; i < nextChildren.length; i++) {
             nextChildren[i].s = true
@@ -391,8 +378,6 @@ const findInsertBefore = (node: Node | undefined): SupportedElement | Text | und
 
 const removeNode = (node: Node): void => {
   if (!isNodeString(node)) {
-    node[DOM_STASH]?.[1][STASH_EFFECT]?.forEach((data: EffectData) => data[2]?.())
-
     refCleanupMap.get(node.e as Element)?.()
     if (node.p === 2) {
       node.vC?.forEach((n) => (n.p = 2))
@@ -439,8 +424,7 @@ const cancelBuild: symbol = Symbol()
 const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean): void => {
   const next: Node[] = []
   const remove: Node[] = []
-  const callbacks: EffectData[] = []
-  getNextChildren(node, container, next, remove, callbacks)
+  getNextChildren(node, container, next, remove)
   remove.forEach(removeNode)
 
   const childNodes = (isNew ? undefined : container.childNodes) as NodeListOf<ChildNode>
@@ -511,25 +495,6 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
   if (node.pP) {
     node.pP = undefined
   }
-  if (callbacks.length) {
-    const useLayoutEffectCbs: Array<() => void> = []
-    const useEffectCbs: Array<() => void> = []
-    callbacks.forEach(([, useLayoutEffectCb, , useEffectCb, useInsertionEffectCb]) => {
-      if (useLayoutEffectCb) {
-        useLayoutEffectCbs.push(useLayoutEffectCb)
-      }
-      if (useEffectCb) {
-        useEffectCbs.push(useEffectCb)
-      }
-      useInsertionEffectCb?.() // invoke useInsertionEffect callbacks
-    })
-    useLayoutEffectCbs.forEach((cb) => cb()) // invoke useLayoutEffect callbacks
-    if (useEffectCbs.length) {
-      requestAnimationFrame(() => {
-        useEffectCbs.forEach((cb) => cb()) // invoke useEffect callbacks
-      })
-    }
-  }
 }
 
 const isSameContext = (
@@ -567,8 +532,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
 
   let foundErrorHandler: ErrorHandler | undefined
   try {
-    children ||=
-      typeof node.tag == 'function' ? invokeTag(context, node) : toArray(node.props.children)
+    children ||= typeof node.tag == 'function' ? invokeTag(node) : toArray(node.props.children)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if ((children[0] as JSXNode)?.tag === '' && (children[0] as any)[DOM_ERROR_HANDLER]) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -665,7 +629,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
             }
             child = oldChild
           } else {
-            const pP = (oldChild.pP = oldChild.props)
+            oldChild.pP = oldChild.props
             oldChild.props = child.props
             oldChild.f ||= child.f || node.f
             if (typeof child.tag === 'function') {
@@ -675,8 +639,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
 
               if (
                 !oldChild.f &&
-                ((oldChild.o || oldChild) === child.o || // The code generated by the react compiler is memoized under this condition.
-                  (oldChild.tag as MemorableFC<unknown>)[DOM_MEMO]?.(pP, oldChild.props)) && // The `memo` function is memoized under this condition.
+                (oldChild.o || oldChild) === child.o && // an element that is rendered again as it is, is not rendered again
                 isSameContext(oldContexts, oldChild[DOM_STASH][2])
               ) {
                 oldChild.s = true

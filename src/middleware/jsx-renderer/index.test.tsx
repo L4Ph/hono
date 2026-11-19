@@ -1,13 +1,13 @@
 /** @jsxImportSource ../../jsx */
 import { expectTypeOf } from 'vitest'
-import { jsxRenderer, useRequestContext } from '.'
+import { jsxRenderer, getRequestContext } from '.'
 import { html } from '../../helper/html'
 import { Hono } from '../../hono'
 import type { FC } from '../../jsx'
 import { Suspense } from '../../jsx/streaming'
 
 const RequestUrl: FC = () => {
-  const c = useRequestContext()
+  const c = getRequestContext()
   return html`${c.req.url}`
 }
 
@@ -238,7 +238,7 @@ describe('JSX renderer', () => {
       )
     )
     const AsyncComponent = async () => {
-      const c = useRequestContext()
+      const c = getRequestContext()
       return <p>Hello {c.req.query('name')}!</p>
     }
     app.get('/', (c) =>
@@ -308,7 +308,7 @@ d.replaceWith(c.content)
       )
     )
     const AsyncComponent = async () => {
-      const c = useRequestContext()
+      const c = getRequestContext()
       return <p>Hello {c.req.query('name')} again!</p>
     }
     app.get('/', (c) =>
@@ -381,13 +381,13 @@ d.replaceWith(c.content)
     }
 
     const VariableFoo: FC = () => {
-      const c = useRequestContext<JSXRendererEnv>()
+      const c = getRequestContext<JSXRendererEnv>()
       expectTypeOf(c.get('foo')).toEqualTypeOf<string>()
       return html`${c.get('foo')}`
     }
 
     const BindingsBar: FC = () => {
-      const c = useRequestContext<JSXRendererEnv>()
+      const c = getRequestContext<JSXRendererEnv>()
       expectTypeOf(c.env.bar).toEqualTypeOf<string>()
       return html`${c.env.bar}`
     }

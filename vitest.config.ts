@@ -50,7 +50,7 @@ export default defineConfig({
         },
         extends: true,
         test: {
-          include: ['src/jsx/dom/**/(*.)+(spec|test).+(ts|tsx|js)', 'src/jsx/hooks/dom.test.tsx'],
+          include: ['src/jsx/dom/**/(*.)+(spec|test).+(ts|tsx|js)'],
           name: 'jsx-runtime-default',
         },
       },
@@ -63,7 +63,7 @@ export default defineConfig({
         },
         extends: true,
         test: {
-          include: ['src/jsx/dom/**/(*.)+(spec|test).+(ts|tsx|js)', 'src/jsx/hooks/dom.test.tsx'],
+          include: ['src/jsx/dom/**/(*.)+(spec|test).+(ts|tsx|js)'],
           name: 'jsx-runtime-dom',
         },
       },

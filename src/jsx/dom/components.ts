@@ -22,18 +22,4 @@ export const ErrorBoundary: FC<
   return res
 }) as any
 
-export const Suspense: FC<PropsWithChildren<{ fallback: any }>> = (({
-  children,
-  fallback,
-}: any) => {
-  const res = Fragment({ children })
-  ;(res as any)[DOM_ERROR_HANDLER] = (err: any, retry: () => void) => {
-    if (!(err instanceof Promise)) {
-      throw err
-    }
-    err.finally(retry)
-    return fallback
-  }
-  return res
-}) as any
 /* eslint-enable @typescript-eslint/no-explicit-any */
