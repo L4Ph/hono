@@ -34,7 +34,8 @@ app.get('/client.js', async (c) =>
   })
 )
 
-// The page. The frame is rendered by `/items`, and the links change only the frame.
+// The page. The frame is rendered by `/items`. A link of the frame gets this page, and the frame
+// takes its part out of it, so a reload and a link show the same.
 app.get('/', (c) => {
   const page = Number(c.req.query('page') ?? 1)
   return c.render(
@@ -46,11 +47,16 @@ app.get('/', (c) => {
     </>
   )
 })
+app.post('/', async (c) => {
+  const body = await c.req.parseBody()
+  items.push(String(body.item))
+  return c.redirect(`/?page=${Math.ceil(items.length / PER_PAGE)}`, 303)
+})
 app.get('/about', (c) => c.render(<p>about</p>))
 
-// The frame. It is the same route for the page that is opened directly, and without the layout for a frame.
+// The frame. It is a page when it is opened directly, and has no layout for a frame.
 const pageLink = (page: number, label: string) => (
-  <a href={`/?page=${page}`} data-hono-src={`/items?page=${page}`} data-hono-target='items'>
+  <a href={`/?page=${page}`} data-hono-target='items'>
     {label}
   </a>
 )
@@ -68,17 +74,12 @@ app.get('/items', (c) => {
         {page > 1 ? pageLink(page - 1, 'prev') : 'prev'} {page} / {pages}{' '}
         {page < pages ? pageLink(page + 1, 'next') : 'next'}
       </p>
-      <form method='post' action='/' data-hono-src='/items' data-hono-target='items'>
+      <form method='post' action='/' data-hono-target='items'>
         <input name='item' placeholder='add an item' required />
         <button>add</button>
       </form>
     </section>
   )
-})
-app.post('/items', async (c) => {
-  const body = await c.req.parseBody()
-  items.push(String(body.item))
-  return c.redirect(`/items?page=${Math.ceil(items.length / PER_PAGE)}`, 303)
 })
 
 export default app

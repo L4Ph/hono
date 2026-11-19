@@ -179,14 +179,18 @@ app.use(
 
 // The route of the frame. It has no layout for a request that has the `X-Hono-Frame` header.
 app.get('/items', (c) => c.render(<ul>...</ul>))
-// The server renders `/items` in the page, and the link changes only the frame.
-app.get('/', (c) => c.render(<Frame name='items' src='/items?page=1' />))
+// The page. The server renders `/items?page=N` in it.
+app.get('/', (c) =>
+  c.render(<Frame name='items' src={`/items?page=${c.req.query('page') ?? 1}`} />)
+)
 ```
 
 ```html
 <!-- in the browser: import 'hono/jsx/dom/frame' -->
-<a href="/?page=2" data-hono-src="/items?page=2" data-hono-target="items">next</a>
+<a href="/?page=2" data-hono-target="items">next</a>
 ```
+
+The link gets the page `/?page=2`, and the frame `items` takes its part out of it. So the link and a reload of `/?page=2` show the same, and no route is written in the browser. Back and forward get the page of the entry, and replace the frames whose `src` differs.
 
 ### Runtime adapters moved to `@hono/*` packages
 

@@ -144,7 +144,7 @@ describe('<hono-frame>', () => {
     expect(frame.innerHTML).toBe('<p>old</p>')
   })
 
-  it('sets src back when the load fails', async () => {
+  it('keeps src when the load fails', async () => {
     const frame = mount('<hono-frame name="cart" src="/cart" data-loaded><p>old</p></hono-frame>')
     fetchMock.mockResolvedValue(htmlResponse('x', { status: 500 }))
 
@@ -181,9 +181,14 @@ describe('<hono-frame>', () => {
       <hono-frame name="cart" src="/cart" data-loaded><p>page 1</p></hono-frame>
     `
 
-    it('loads the frame for a link that has data-hono-target, and keeps the frames in the entry', async () => {
+    it('gets the page of the link, and takes the frame of the same name out of it', async () => {
       mount(page)
-      fetchMock.mockResolvedValue(htmlResponse('<p>page 2</p>'))
+      // the server renders the page without the layout. The other parts of the page are not used
+      fetchMock.mockResolvedValue(
+        htmlResponse(
+          '<h1>other</h1><hono-frame name="cart" src="/cart/items?p=2" data-loaded=""><p>page 2</p></hono-frame>'
+        )
+      )
 
       const event = navigate({
         destination: { url: abs('/cart?p=2'), getState: () => undefined },
@@ -191,48 +196,39 @@ describe('<hono-frame>', () => {
       })
       await intercepted(event)
 
-      expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>page 2</p>')
+      const frame = document.querySelector('hono-frame')
+      expect(frame?.innerHTML).toBe('<p>page 2</p>')
+      // `reload()` gets the route of the frame that the server rendered
+      expect(frame?.getAttribute('src')).toBe('/cart/items?p=2')
       expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart?p=2'))
       expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Hono-Frame')).toBe('cart')
       // the entry that is left, and the entry that is made
       expect(navigation.updateCurrentEntry.mock.calls.map(([arg]) => arg.state)).toEqual([
-        { hono: { cart: '/cart' } },
-        { hono: { cart: abs('/cart?p=2') } },
+        { hono: true },
+        { hono: true },
       ])
     })
 
-    it('keeps the old frames in the entry when the load fails', async () => {
+    it.each([
+      ['the response fails', () => htmlResponse('x', { status: 500 }), '500'],
+      [
+        'the page has no frame of the name',
+        () => htmlResponse('<h1>no frame</h1>'),
+        'no frame named "cart"',
+      ],
+    ])('keeps the content and src when %s', async (_, response, message) => {
       mount(page)
-      fetchMock.mockResolvedValue(htmlResponse('x', { status: 500 }))
+      fetchMock.mockResolvedValue(response())
 
       const event = navigate({
         destination: { url: abs('/cart?p=2'), getState: () => undefined },
         sourceElement: document.querySelector('#next'),
       })
-      await expect(intercepted(event)).rejects.toThrow()
+      await expect(intercepted(event)).rejects.toThrow(message)
 
-      expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>page 1</p>')
-      expect(navigation.updateCurrentEntry.mock.calls.at(-1)?.[0].state).toEqual({
-        hono: { cart: '/cart' },
-      })
-    })
-
-    it('loads data-hono-src instead of the URL of the page', async () => {
-      mount(
-        page.replace(
-          'data-hono-target="cart"',
-          'data-hono-target="cart" data-hono-src="/cart/part"'
-        )
-      )
-      fetchMock.mockResolvedValue(htmlResponse('<p>part</p>'))
-
-      const event = navigate({
-        destination: { url: abs('/cart?p=2'), getState: () => undefined },
-        sourceElement: document.querySelector('#next'),
-      })
-      await intercepted(event)
-
-      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart/part'))
+      const frame = document.querySelector('hono-frame')
+      expect(frame?.innerHTML).toBe('<p>page 1</p>')
+      expect(frame?.getAttribute('src')).toBe('/cart')
     })
 
     it('posts the form data of a form that has data-hono-target', async () => {
@@ -240,7 +236,9 @@ describe('<hono-frame>', () => {
         <form id="f" method="post" action="/cart" data-hono-target="cart"><button>add</button></form>
         <hono-frame name="cart" src="/cart" data-loaded><p>page 1</p></hono-frame>
       `)
-      fetchMock.mockResolvedValue(htmlResponse('<p>added</p>'))
+      fetchMock.mockResolvedValue(
+        htmlResponse('<hono-frame name="cart" src="/cart"><p>added</p></hono-frame>')
+      )
       const formData = new FormData()
       formData.set('item', 'apple')
 
@@ -251,8 +249,10 @@ describe('<hono-frame>', () => {
       })
       await intercepted(event)
 
+      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart'))
       expect(fetchMock.mock.calls[0][1].method).toBe('POST')
       expect(fetchMock.mock.calls[0][1].body).toBe(formData)
+      expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>added</p>')
     })
 
     it.each<[string, Record<string, unknown>, string?, string?]>([
@@ -272,25 +272,31 @@ describe('<hono-frame>', () => {
       expect(event.intercept).not.toHaveBeenCalled()
     })
 
-    it('loads the frames that differ from the entry on back and forward', async () => {
+    it('gets the page of the entry on back and forward, and replaces the frames that differ', async () => {
       mount(`
         <hono-frame name="cart" src="/cart?p=2" data-loaded><p>page 2</p></hono-frame>
         <hono-frame name="profile" src="/profile" data-loaded><p>me</p></hono-frame>
       `)
-      fetchMock.mockResolvedValue(htmlResponse('<p>page 1</p>'))
+      fetchMock.mockResolvedValue(
+        htmlResponse(
+          '<hono-frame name="cart" src="/cart"><p>page 1</p></hono-frame>' +
+            '<hono-frame name="profile" src="/profile"><p>not used</p></hono-frame>'
+        )
+      )
 
       const event = navigate({
         navigationType: 'traverse',
-        destination: {
-          url: abs('/'),
-          getState: () => ({ hono: { cart: '/cart', profile: '/profile' } }),
-        },
+        destination: { url: abs('/'), getState: () => ({ hono: true }) },
       })
       await intercepted(event)
 
       expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart'))
-      expect(document.querySelector('hono-frame[name=cart]')?.innerHTML).toBe('<p>page 1</p>')
+      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/'))
+      const cart = document.querySelector('hono-frame[name=cart]')
+      expect(cart?.innerHTML).toBe('<p>page 1</p>')
+      expect(cart?.getAttribute('src')).toBe('/cart')
+      // the src is the same, so the frame keeps what it shows (an input, for example)
+      expect(document.querySelector('hono-frame[name=profile]')?.innerHTML).toBe('<p>me</p>')
     })
 
     it('does not intercept back and forward to an entry that has no frames', () => {

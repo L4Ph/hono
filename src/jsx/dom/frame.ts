@@ -1,10 +1,62 @@
 /**
  * @module
  * `<hono-frame>`, the element of `<Frame>` of `hono/jsx/frame`. Import this module in the browser.
- * No route is known here: the server renders `src`, and the element puts the response in itself.
+ * No route is known here. A link gets the page of its URL, and the frame takes the `<hono-frame>` of
+ * the same name out of the page, so the server routes every URL.
  */
 
 import { FRAME_HEADER, assertFrameResponse } from '../frame/common'
+
+// the load in progress of each frame. A newer load cancels it
+const controllers: WeakMap<Element, AbortController> = new WeakMap()
+const startLoad = (frame: Element, signal?: AbortSignal): AbortController => {
+  controllers.get(frame)?.abort()
+  const controller = new AbortController()
+  controllers.set(frame, controller)
+  if (signal?.aborted) {
+    controller.abort()
+  } else {
+    signal?.addEventListener('abort', () => controller.abort(), { once: true })
+  }
+  return controller
+}
+
+// Get `url` as HTML. A script that is parsed in a template does not run.
+const getHtml = async (
+  url: string,
+  { name, formData, signal }: { name?: string; formData?: FormData | null; signal: AbortSignal }
+): Promise<DocumentFragment> => {
+  const target = new URL(url, location.href)
+  if (target.origin !== location.origin) {
+    throw new Error(`<hono-frame> src must be the same origin as the page: ${target}`)
+  }
+  const res = await fetch(target, {
+    method: formData ? 'POST' : 'GET',
+    body: formData ?? undefined,
+    headers: name === undefined ? {} : { [FRAME_HEADER]: name },
+    signal,
+  })
+  assertFrameResponse(res, target, 'hono-frame')
+  const template = document.createElement('template')
+  template.innerHTML = await res.text()
+  return template.content
+}
+
+const findFrame = (name: string, root: ParentNode = document): Element | undefined =>
+  [...root.querySelectorAll('hono-frame')].find((frame) => frame.getAttribute('name') === name)
+
+let settingSrc = false
+// `src` is the route of the frame that the server rendered, which `reload()` gets
+const show = (frame: Element, nodes: Node[], src: string | null): void => {
+  frame.replaceChildren(...nodes)
+  if (src !== null) {
+    settingSrc = true
+    frame.setAttribute('src', src)
+    settingSrc = false
+  }
+  frame.setAttribute('data-loaded', '')
+  frame.dispatchEvent(new Event('load'))
+}
 
 /**
  * @experimental
@@ -13,8 +65,6 @@ import { FRAME_HEADER, assertFrameResponse } from '../frame/common'
  */
 export class HonoFrame extends HTMLElement {
   static observedAttributes = ['src']
-  #controller: AbortController | undefined
-  #syncing = false
 
   connectedCallback(): void {
     // the server renders `display:contents`. A frame that is made in the browser has it from here.
@@ -30,7 +80,7 @@ export class HonoFrame extends HTMLElement {
 
   attributeChangedCallback(_name: string, oldValue: string | null, newValue: string | null): void {
     // `oldValue` is null for the attribute that the element has when it is created
-    if (!this.#syncing && this.isConnected && oldValue !== null && oldValue !== newValue) {
+    if (!settingSrc && this.isConnected && oldValue !== null && oldValue !== newValue) {
       this.reload().catch(() => {})
     }
   }
@@ -41,55 +91,36 @@ export class HonoFrame extends HTMLElement {
   }
 
   /**
-   * Fetch `src` and put the response in the frame. A newer load cancels the older one.
-   * It fires `load`, or `error` and rejects, and the content stays when it fails.
+   * Fetch `url` and put the response in the frame. A newer load cancels the older one.
+   * With `page`, `url` is a page, and the frame takes the `<hono-frame>` of its name out of it.
+   * It fires `load`, or `error` and rejects, and the content and `src` stay when it fails.
    */
   async load(
-    src: string,
-    { formData, signal }: { formData?: FormData | null; signal?: AbortSignal } = {}
+    url: string,
+    {
+      formData,
+      signal,
+      page,
+    }: { formData?: FormData | null; signal?: AbortSignal; page?: boolean } = {}
   ): Promise<void> {
-    this.#controller?.abort()
-    const controller = (this.#controller = new AbortController())
-    if (signal?.aborted) {
-      controller.abort()
-    } else {
-      signal?.addEventListener('abort', () => controller.abort(), { once: true })
-    }
-
-    // `src` is what the frame shows, so it is set back when the load fails
-    const shown = this.getAttribute('src')
-    const setSrc = (value: string | null) => {
-      this.#syncing = true
-      value === null ? this.removeAttribute('src') : this.setAttribute('src', value)
-      this.#syncing = false
-    }
-    setSrc(src)
-
+    const controller = startLoad(this, signal)
+    const name = this.getAttribute('name') ?? ''
     try {
-      const url = new URL(src, location.href)
-      if (url.origin !== location.origin) {
-        throw new Error(`<hono-frame> src must be the same origin as the page: ${url}`)
-      }
-      const res = await fetch(url, {
-        method: formData ? 'POST' : 'GET',
-        body: formData ?? undefined,
-        headers: { [FRAME_HEADER]: this.getAttribute('name') ?? '' },
-        signal: controller.signal,
-      })
-      assertFrameResponse(res, url, 'hono-frame')
-      const html = await res.text()
+      const html = await getHtml(url, { name, formData, signal: controller.signal })
       if (controller.signal.aborted) {
         return
       }
-      // a script that is parsed in a template does not run
-      const template = document.createElement('template')
-      template.innerHTML = html
-      this.replaceChildren(template.content)
-      this.setAttribute('data-loaded', '')
-      this.dispatchEvent(new Event('load'))
+      if (!page) {
+        show(this, [html], url)
+        return
+      }
+      const found = findFrame(name, html)
+      if (!found) {
+        throw new Error(`<hono-frame> found no frame named "${name}" in ${url}`)
+      }
+      show(this, [...found.childNodes], found.getAttribute('src'))
     } catch (error) {
       if (!controller.signal.aborted) {
-        setSrc(shown)
         this.dispatchEvent(new ErrorEvent('error', { error }))
         throw error
       }
@@ -97,28 +128,15 @@ export class HonoFrame extends HTMLElement {
   }
 }
 
-const findFrame = (name: string): HonoFrame | undefined =>
-  [...document.querySelectorAll<HonoFrame>('hono-frame')].find(
-    (frame) => frame.getAttribute('name') === name
-  )
-
-// the `src` of every frame. An entry of the history has it, to show the same page on back and forward
-const snapshot = () => ({
-  hono: Object.fromEntries(
-    [...document.querySelectorAll('hono-frame[name]')].map((frame) => [
-      frame.getAttribute('name'),
-      frame.getAttribute('src'),
-    ])
-  ),
-})
-const entryFrames = (state: unknown): Record<string, string> | undefined =>
-  (state as { hono?: Record<string, string> } | undefined)?.hono
+// the state of an entry that frames show. Back and forward get the frames from the URL of it
+const ENTRY = { hono: true }
+const isEntry = (state: unknown): boolean =>
+  (state as { hono?: unknown } | undefined)?.hono === true
 
 /**
- * Take the navigation of a link or a form that has `data-hono-target="<name of a frame>"`, and
- * render the response in the frame instead of the page. The URL of the page and the history are
- * updated by the browser, and the server routes every URL. Others are navigated as usual.
- * `data-hono-src` is the URL that the frame fetches, if it is not the URL of the page.
+ * Take the navigation of a link or a form that has `data-hono-target="<name of a frame>"`. The
+ * frame gets the page of the URL, and takes its part out of it. The URL of the page and the history
+ * are updated by the browser, and the server routes every URL. Others are navigated as usual.
  */
 const onNavigate = (event: NavigateEvent) => {
   if (
@@ -131,18 +149,19 @@ const onNavigate = (event: NavigateEvent) => {
   }
 
   if (event.navigationType === 'traverse') {
-    const frames = entryFrames(event.destination.getState())
-    if (frames) {
+    if (isEntry(event.destination.getState())) {
       event.intercept({
         async handler() {
-          await Promise.all(
-            Object.entries(frames).map(([name, src]) => {
-              const frame = findFrame(name)
-              return frame && frame.getAttribute('src') !== src
-                ? frame.load(src, { signal: event.signal })
-                : undefined
-            })
-          )
+          // Which frames differ is not known yet, so the page is got as it is, without the header.
+          const html = await getHtml(event.destination.url, { signal: event.signal })
+          for (const frame of document.querySelectorAll('hono-frame[name]')) {
+            const found = findFrame(frame.getAttribute('name') as string, html)
+            // the same src keeps what the frame shows, an input for example
+            if (found && found.getAttribute('src') !== frame.getAttribute('src')) {
+              startLoad(frame)
+              show(frame, [...found.childNodes], found.getAttribute('src'))
+            }
+          }
         },
       })
     }
@@ -151,27 +170,23 @@ const onNavigate = (event: NavigateEvent) => {
 
   const source = event.sourceElement?.closest('a, area, form')
   const name = source?.getAttribute('data-hono-target')
-  const frame = name ? findFrame(name) : undefined
-  if (!source || !frame) {
+  const frame = name ? (findFrame(name) as HonoFrame | undefined) : undefined
+  if (!frame) {
     return
   }
-  const src = source.getAttribute('data-hono-src') ?? event.destination.url
-  // the entry that is left shows the frames as they are now
-  if (!entryFrames(navigation.currentEntry?.getState())) {
-    navigation.updateCurrentEntry({ state: snapshot() })
+  // back to the entry that is left gets the frames from its URL
+  if (!isEntry(navigation.currentEntry?.getState())) {
+    navigation.updateCurrentEntry({ state: ENTRY })
   }
   event.intercept({
     async handler() {
-      const loading = frame.load(src, { formData: event.formData, signal: event.signal })
-      // `load()` has set `src` of the frame, and the entry is already the new one
-      navigation.updateCurrentEntry({ state: snapshot() })
-      try {
-        await loading
-      } catch (error) {
-        // the frame shows the old content, and `load()` has set the old `src` back
-        navigation.updateCurrentEntry({ state: snapshot() })
-        throw error
-      }
+      // the entry is the new one here
+      navigation.updateCurrentEntry({ state: ENTRY })
+      await frame.load(event.destination.url, {
+        formData: event.formData,
+        signal: event.signal,
+        page: true,
+      })
     },
   })
 }
