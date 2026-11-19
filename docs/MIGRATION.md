@@ -190,7 +190,7 @@ app.get('/', (c) =>
 <a href="/?page=2" data-hono-target="items">next</a>
 ```
 
-The link gets the page `/?page=2`, and the frame `items` takes its part out of it. So the link and a reload of `/?page=2` show the same, and no route is written in the browser. Back and forward get the page of the entry, and replace the frames whose `src` differs.
+The link gets the page `/?page=2`, and the frame `items` takes its part out of it. So the link and a reload of `/?page=2` show the same, and no route is written in the browser. When the response is redirected, the URL of the page becomes the URL that it is redirected to. Back and forward get the page of the entry, and replace the frames whose `src` differs.
 
 ### Runtime adapters moved to `@hono/*` packages
 

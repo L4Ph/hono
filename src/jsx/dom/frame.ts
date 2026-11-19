@@ -22,10 +22,11 @@ const startLoad = (frame: Element, signal?: AbortSignal): AbortController => {
 }
 
 // Get `url` as HTML. A script that is parsed in a template does not run.
+// `redirected` is the URL that the response is redirected to.
 const getHtml = async (
   url: string,
   { name, formData, signal }: { name?: string; formData?: FormData | null; signal: AbortSignal }
-): Promise<DocumentFragment> => {
+): Promise<{ html: DocumentFragment; redirected: string | undefined }> => {
   const target = new URL(url, location.href)
   if (target.origin !== location.origin) {
     throw new Error(`<hono-frame> src must be the same origin as the page: ${target}`)
@@ -34,12 +35,14 @@ const getHtml = async (
     method: formData ? 'POST' : 'GET',
     body: formData ?? undefined,
     headers: name === undefined ? {} : { [FRAME_HEADER]: name },
+    // a redirect to another origin fails, so the page never shows it, or its URL
+    mode: 'same-origin',
     signal,
   })
   assertFrameResponse(res, target, 'hono-frame')
   const template = document.createElement('template')
   template.innerHTML = await res.text()
-  return template.content
+  return { html: template.content, redirected: res.redirected ? res.url : undefined }
 }
 
 const findFrame = (name: string, root: ParentNode = document): Element | undefined =>
@@ -86,7 +89,7 @@ export class HonoFrame extends HTMLElement {
   }
 
   /** Fetch `src` again. The `error` event is also dispatched when it fails. */
-  reload(): Promise<void> {
+  reload(): Promise<string | undefined> {
     return this.load(this.getAttribute('src') as string)
   }
 
@@ -94,6 +97,8 @@ export class HonoFrame extends HTMLElement {
    * Fetch `url` and put the response in the frame. A newer load cancels the older one.
    * With `page`, `url` is a page, and the frame takes the `<hono-frame>` of its name out of it.
    * It fires `load`, or `error` and rejects, and the content and `src` stay when it fails.
+   * It resolves to the URL of the response, which differs from `url` after a redirect, or to
+   * `undefined` when a newer load cancels it.
    */
   async load(
     url: string,
@@ -102,23 +107,24 @@ export class HonoFrame extends HTMLElement {
       signal,
       page,
     }: { formData?: FormData | null; signal?: AbortSignal; page?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const controller = startLoad(this, signal)
     const name = this.getAttribute('name') ?? ''
     try {
-      const html = await getHtml(url, { name, formData, signal: controller.signal })
+      const { html, redirected } = await getHtml(url, { name, formData, signal: controller.signal })
       if (controller.signal.aborted) {
         return
       }
       if (!page) {
-        show(this, [html], url)
-        return
+        show(this, [html], redirected ?? url)
+      } else {
+        const found = findFrame(name, html)
+        if (!found) {
+          throw new Error(`<hono-frame> found no frame named "${name}" in ${url}`)
+        }
+        show(this, [...found.childNodes], found.getAttribute('src'))
       }
-      const found = findFrame(name, html)
-      if (!found) {
-        throw new Error(`<hono-frame> found no frame named "${name}" in ${url}`)
-      }
-      show(this, [...found.childNodes], found.getAttribute('src'))
+      return redirected ?? new URL(url, location.href).href
     } catch (error) {
       if (!controller.signal.aborted) {
         this.dispatchEvent(new ErrorEvent('error', { error }))
@@ -130,6 +136,8 @@ export class HonoFrame extends HTMLElement {
 
 // the state of an entry that frames show. Back and forward get the frames from the URL of it
 const ENTRY = { hono: true }
+// the info of the navigation that only shows the URL that a frame was redirected to
+const REDIRECT = { hono: 'redirect' }
 const isEntry = (state: unknown): boolean =>
   (state as { hono?: unknown } | undefined)?.hono === true
 
@@ -148,12 +156,18 @@ const onNavigate = (event: NavigateEvent) => {
     return
   }
 
+  if (event.info === REDIRECT) {
+    // the frame shows the page already, so nothing is got, and the scroll and the focus stay
+    event.intercept({ scroll: 'manual', focusReset: 'manual' })
+    return
+  }
+
   if (event.navigationType === 'traverse') {
     if (isEntry(event.destination.getState())) {
       event.intercept({
         async handler() {
           // Which frames differ is not known yet, so the page is got as it is, without the header.
-          const html = await getHtml(event.destination.url, { signal: event.signal })
+          const { html } = await getHtml(event.destination.url, { signal: event.signal })
           for (const frame of document.querySelectorAll('hono-frame[name]')) {
             const found = findFrame(frame.getAttribute('name') as string, html)
             // the same src keeps what the frame shows, an input for example
@@ -182,11 +196,28 @@ const onNavigate = (event: NavigateEvent) => {
     async handler() {
       // the entry is the new one here
       navigation.updateCurrentEntry({ state: ENTRY })
-      await frame.load(event.destination.url, {
+      const url = await frame.load(event.destination.url, {
         formData: event.formData,
         signal: event.signal,
         page: true,
       })
+      // A form is redirected, for example. The URL of the page that the frame shows is the URL of
+      // the entry, so a reload shows the same. `url` is undefined when a newer navigation cancels it.
+      if (url && url !== event.destination.url) {
+        // After this navigation ends, or the new one would cancel it and fire `navigateerror`.
+        // Nothing replaces the entry if another entry is shown by then.
+        const entry = navigation.currentEntry
+        navigation.transition?.finished.then(
+          () => {
+            if (navigation.currentEntry === entry) {
+              navigation
+                .navigate(url, { history: 'replace', state: ENTRY, info: REDIRECT })
+                .finished?.catch(() => {})
+            }
+          },
+          () => {}
+        )
+      }
     },
   })
 }

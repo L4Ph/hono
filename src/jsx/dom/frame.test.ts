@@ -2,12 +2,21 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type HonoFrame = HTMLElement & {
-  reload(): Promise<void>
-  load(src: string, init?: { formData?: FormData | null; signal?: AbortSignal }): Promise<void>
+  reload(): Promise<string | undefined>
+  load(
+    src: string,
+    init?: { formData?: FormData | null; signal?: AbortSignal }
+  ): Promise<string | undefined>
 }
 
 const htmlResponse = (body: string, init: ResponseInit = {}) =>
   new Response(body, { ...init, headers: { 'content-type': 'text/html; charset=UTF-8' } })
+// a response that `fetch()` got after it followed a redirect to `url`
+const redirectedResponse = (url: string, body: string) =>
+  Object.defineProperties(htmlResponse(body), {
+    redirected: { value: true },
+    url: { value: url },
+  })
 
 const loaded = (frame: HTMLElement) =>
   new Promise<Event>((resolve) => frame.addEventListener('load', resolve, { once: true }))
@@ -21,9 +30,11 @@ const abs = (path: string) => new URL(path, location.href).href
 class FakeNavigation extends EventTarget {
   state: unknown
   currentEntry = { getState: () => this.state }
+  transition: { finished: Promise<void> } | null = null
   updateCurrentEntry = vi.fn(({ state }: { state: unknown }) => {
     this.state = state
   })
+  navigate = vi.fn(() => ({ committed: Promise.resolve(), finished: Promise.resolve() }))
 }
 const navigation = new FakeNavigation()
 
@@ -70,6 +81,9 @@ describe('<hono-frame>', () => {
   beforeEach(() => {
     navigation.state = undefined
     navigation.updateCurrentEntry.mockClear()
+    navigation.navigate.mockClear()
+    navigation.transition = null
+    navigation.currentEntry = { getState: () => navigation.state }
     fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
   })
@@ -202,11 +216,15 @@ describe('<hono-frame>', () => {
       expect(frame?.getAttribute('src')).toBe('/cart/items?p=2')
       expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart?p=2'))
       expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Hono-Frame')).toBe('cart')
+      // a redirect to another origin fails, so the URL of the page never changes to it
+      expect(fetchMock.mock.calls[0][1].mode).toBe('same-origin')
       // the entry that is left, and the entry that is made
       expect(navigation.updateCurrentEntry.mock.calls.map(([arg]) => arg.state)).toEqual([
         { hono: true },
         { hono: true },
       ])
+      // no redirect, so the URL is the one of the link
+      expect(navigation.navigate).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -253,6 +271,96 @@ describe('<hono-frame>', () => {
       expect(fetchMock.mock.calls[0][1].method).toBe('POST')
       expect(fetchMock.mock.calls[0][1].body).toBe(formData)
       expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>added</p>')
+    })
+
+    describe('a redirect', () => {
+      const formPage = `
+        <form id="f" method="post" action="/cart" data-hono-target="cart"><button>add</button></form>
+        <hono-frame name="cart" src="/cart/items" data-loaded><p>page 1</p></hono-frame>
+      `
+      // the browser sets the transition while the handler runs, and ends it after the handler
+      const submit = async () => {
+        mount(formPage)
+        fetchMock.mockResolvedValue(
+          redirectedResponse(
+            abs('/cart?p=3'),
+            '<hono-frame name="cart" src="/cart/items?p=3"><p>page 3</p></hono-frame>'
+          )
+        )
+        let end!: () => void
+        navigation.transition = { finished: new Promise<void>((resolve) => (end = resolve)) }
+        const event = navigate({
+          destination: { url: abs('/cart'), getState: () => undefined },
+          sourceElement: document.querySelector('#f button'),
+          formData: new FormData(),
+        })
+        await intercepted(event)
+        return () => {
+          navigation.transition = null
+          end()
+          return new Promise((resolve) => setTimeout(resolve))
+        }
+      }
+
+      it('shows the URL that the response is redirected to after the navigation, so a reload shows the same', async () => {
+        const endNavigation = await submit()
+        expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>page 3</p>')
+        // the navigation of the form is not over, and a new one would cancel it
+        expect(navigation.navigate).not.toHaveBeenCalled()
+
+        await endNavigation()
+        expect(navigation.navigate).toHaveBeenCalledTimes(1)
+        const [url, options] = navigation.navigate.mock.calls[0] as unknown as [
+          string,
+          { history: string; state: unknown; info: unknown },
+        ]
+        expect(url).toBe(abs('/cart?p=3'))
+        expect(options).toMatchObject({ history: 'replace', state: { hono: true } })
+
+        // The browser fires the navigation of the new URL. The frame shows it already, so nothing
+        // is got, and the scroll and the focus stay.
+        const replace = navigate({
+          navigationType: 'replace',
+          info: options.info,
+          destination: { url, getState: () => ({ hono: true }) },
+        })
+        expect(replace.intercept).toHaveBeenCalledTimes(1)
+        expect(replace.intercept.mock.calls[0][0]).toEqual({
+          scroll: 'manual',
+          focusReset: 'manual',
+        })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+      })
+
+      it('does not replace the entry when another entry is shown by then', async () => {
+        const endNavigation = await submit()
+        // a link to another page, for example
+        navigation.currentEntry = { getState: () => undefined }
+        await endNavigation()
+        expect(navigation.navigate).not.toHaveBeenCalled()
+      })
+    })
+
+    it('does not show the redirected URL when a newer navigation cancels it', async () => {
+      mount(page)
+      fetchMock.mockResolvedValue(
+        redirectedResponse(
+          abs('/cart?p=3'),
+          '<hono-frame name="cart" src="/cart"><p>page 3</p></hono-frame>'
+        )
+      )
+      const controller = new AbortController()
+
+      const event = navigate({
+        destination: { url: abs('/cart?p=2'), getState: () => undefined },
+        sourceElement: document.querySelector('#next'),
+        signal: controller.signal,
+      })
+      controller.abort()
+      await intercepted(event)
+
+      expect(navigation.navigate).not.toHaveBeenCalled()
+      expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>page 1</p>')
     })
 
     it.each<[string, Record<string, unknown>, string?, string?]>([
