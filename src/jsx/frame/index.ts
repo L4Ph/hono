@@ -86,7 +86,7 @@ export const Frame: FC<{ name: string; src: string | URL }> = async ({ name, src
   }
   return jsx(
     'hono-frame',
-    { name, src: String(src), style: 'display:contents' },
+    { name, src: String(src), style: 'display:contents', 'data-loaded': '' },
     raw(await res.text())
   )
 }

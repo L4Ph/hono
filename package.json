@@ -173,6 +173,10 @@
       "types": "./dist/jsx/dom/css.d.ts",
       "default": "./dist/jsx/dom/css.js"
     },
+    "./jsx/dom/frame": {
+      "types": "./dist/jsx/dom/frame.d.ts",
+      "default": "./dist/jsx/dom/frame.js"
+    },
     "./jwt": {
       "types": "./dist/middleware/jwt/index.d.ts",
       "default": "./dist/middleware/jwt/index.js"

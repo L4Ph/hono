@@ -38,7 +38,7 @@ describe('Frame', () => {
 
     const page = await app.request('/')
     expect(await page.text()).toBe(
-      '<!DOCTYPE html><html><body><hono-frame name="cart" src="/cart" style="display:contents"><ul><li>apple</li></ul></hono-frame></body></html>'
+      '<!DOCTYPE html><html><body><hono-frame name="cart" src="/cart" style="display:contents" data-loaded=""><ul><li>apple</li></ul></hono-frame></body></html>'
     )
 
     const direct = await app.request('/cart')

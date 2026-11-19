@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+type HonoFrame = HTMLElement & { reload(): Promise<void> }
+
+const htmlResponse = (body: string, init: ResponseInit = {}) =>
+  new Response(body, { ...init, headers: { 'content-type': 'text/html; charset=UTF-8' } })
+
+const loaded = (frame: HTMLElement) =>
+  new Promise<Event>((resolve) => frame.addEventListener('load', resolve, { once: true }))
+const failed = (frame: HTMLElement) =>
+  new Promise<ErrorEvent>((resolve) =>
+    frame.addEventListener('error', (e) => resolve(e as ErrorEvent), { once: true })
+  )
+const abs = (path: string) => new URL(path, location.href).href
+
+// jsdom has no Navigation API. This keeps only what the module reads and calls.
+class FakeNavigation extends EventTarget {
+  state: unknown
+  currentEntry = { getState: () => this.state }
+  updateCurrentEntry = vi.fn(({ state }: { state: unknown }) => {
+    this.state = state
+  })
+}
+const navigation = new FakeNavigation()
+
+const navigate = (init: Record<string, unknown>) => {
+  const event = Object.assign(new Event('navigate'), {
+    canIntercept: true,
+    hashChange: false,
+    downloadRequest: null,
+    navigationType: 'push',
+    formData: null,
+    sourceElement: null,
+    signal: new AbortController().signal,
+    destination: { url: abs('/'), getState: () => undefined },
+    intercept: vi.fn(),
+    ...init,
+  })
+  navigation.dispatchEvent(event)
+  return event as typeof event & { intercept: ReturnType<typeof vi.fn> }
+}
+// run the handler that was given to intercept()
+const intercepted = async (event: ReturnType<typeof navigate>) => {
+  expect(event.intercept).toHaveBeenCalledTimes(1)
+  await event.intercept.mock.calls[0][0].handler()
+}
+
+describe('<hono-frame>', () => {
+  let fetchMock: ReturnType<typeof vi.fn>
+  const mount = (html: string) => {
+    document.body.innerHTML = html
+    return document.querySelector('hono-frame') as HonoFrame
+  }
+
+  beforeAll(async () => {
+    Object.defineProperty(window, 'navigation', { value: navigation, configurable: true })
+    // the module checks that the browser has `sourceElement` before it takes the navigation
+    const NavigateEventStub = class {}
+    Object.defineProperty(NavigateEventStub.prototype, 'sourceElement', { value: null })
+    Object.defineProperty(globalThis, 'NavigateEvent', {
+      value: NavigateEventStub,
+      configurable: true,
+    })
+    await import('./frame')
+  })
+  beforeEach(() => {
+    navigation.state = undefined
+    navigation.updateCurrentEntry.mockClear()
+    fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('fetches the src when it is empty, and renders the response', async () => {
+    fetchMock.mockResolvedValue(htmlResponse('<p>cart</p>'))
+    const frame = mount('<hono-frame name="cart" src="/cart"></hono-frame>')
+    await loaded(frame)
+
+    expect(frame.innerHTML).toBe('<p>cart</p>')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).toBe(abs('/cart'))
+    expect(new Headers(init.headers).get('X-Hono-Frame')).toBe('cart')
+  })
+
+  it('does not fetch when the server rendered the content', async () => {
+    mount('<hono-frame name="cart" src="/cart" data-loaded><p>cart</p></hono-frame>')
+    await Promise.resolve()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('fetches again when src changes', async () => {
+    const frame = mount('<hono-frame name="cart" src="/cart" data-loaded><p>cart</p></hono-frame>')
+    fetchMock.mockResolvedValue(htmlResponse('<p>other</p>'))
+    frame.setAttribute('src', '/other')
+    await loaded(frame)
+
+    expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/other'))
+    expect(frame.innerHTML).toBe('<p>other</p>')
+  })
+
+  it('renders the newest reload, and cancels the older one', async () => {
+    const frame = mount('<hono-frame name="cart" src="/cart" data-loaded><p>old</p></hono-frame>')
+    let resolveFirst!: (response: Response) => void
+    fetchMock
+      .mockReturnValueOnce(new Promise<Response>((resolve) => (resolveFirst = resolve)))
+      .mockResolvedValueOnce(htmlResponse('<p>second</p>'))
+
+    const first = frame.reload()
+    const second = frame.reload()
+    await second
+    resolveFirst(htmlResponse('<p>first</p>'))
+    await first
+
+    expect(frame.innerHTML).toBe('<p>second</p>')
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+  })
+
+  it('renders a 4xx response that is HTML', async () => {
+    fetchMock.mockResolvedValue(htmlResponse('<p>none</p>', { status: 404 }))
+    const frame = mount('<hono-frame name="cart" src="/cart"></hono-frame>')
+    await loaded(frame)
+    expect(frame.innerHTML).toBe('<p>none</p>')
+  })
+
+  it.each([
+    ['a 5xx response', () => htmlResponse('x', { status: 500 })],
+    [
+      'a response that is not HTML',
+      () => new Response('{}', { headers: { 'content-type': 'application/json' } }),
+    ],
+  ])('keeps the content and fires error for %s', async (_, response) => {
+    const frame = mount('<hono-frame name="cart" src="/cart" data-loaded><p>old</p></hono-frame>')
+    fetchMock.mockResolvedValue(response())
+    const error = failed(frame)
+
+    await expect(frame.reload()).rejects.toThrow()
+    expect((await error).error).toBeInstanceOf(Error)
+    expect(frame.innerHTML).toBe('<p>old</p>')
+  })
+
+  it('does not fetch another origin', async () => {
+    const frame = mount(
+      '<hono-frame name="cart" src="https://example.com/x" data-loaded><p>old</p></hono-frame>'
+    )
+    await expect(frame.reload()).rejects.toThrow('same origin')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  describe('navigation', () => {
+    const page = `
+      <a id="next" href="/cart?p=2" data-hono-target="cart"><span>next</span></a>
+      <hono-frame name="cart" src="/cart" data-loaded><p>page 1</p></hono-frame>
+    `
+
+    it('loads the frame for a link that has data-hono-target, and keeps the frames in the entry', async () => {
+      mount(page)
+      fetchMock.mockResolvedValue(htmlResponse('<p>page 2</p>'))
+
+      const event = navigate({
+        destination: { url: abs('/cart?p=2'), getState: () => undefined },
+        sourceElement: document.querySelector('#next span'),
+      })
+      await intercepted(event)
+
+      expect(document.querySelector('hono-frame')?.innerHTML).toBe('<p>page 2</p>')
+      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart?p=2'))
+      expect(new Headers(fetchMock.mock.calls[0][1].headers).get('X-Hono-Frame')).toBe('cart')
+      // the entry that is left, and the entry that is made
+      expect(navigation.updateCurrentEntry.mock.calls.map(([arg]) => arg.state)).toEqual([
+        { hono: { cart: '/cart' } },
+        { hono: { cart: abs('/cart?p=2') } },
+      ])
+    })
+
+    it('loads data-hono-src instead of the URL of the page', async () => {
+      mount(
+        page.replace(
+          'data-hono-target="cart"',
+          'data-hono-target="cart" data-hono-src="/cart/part"'
+        )
+      )
+      fetchMock.mockResolvedValue(htmlResponse('<p>part</p>'))
+
+      const event = navigate({
+        destination: { url: abs('/cart?p=2'), getState: () => undefined },
+        sourceElement: document.querySelector('#next'),
+      })
+      await intercepted(event)
+
+      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart/part'))
+    })
+
+    it('posts the form data of a form that has data-hono-target', async () => {
+      mount(`
+        <form id="f" method="post" action="/cart" data-hono-target="cart"><button>add</button></form>
+        <hono-frame name="cart" src="/cart" data-loaded><p>page 1</p></hono-frame>
+      `)
+      fetchMock.mockResolvedValue(htmlResponse('<p>added</p>'))
+      const formData = new FormData()
+      formData.set('item', 'apple')
+
+      const event = navigate({
+        destination: { url: abs('/cart'), getState: () => undefined },
+        sourceElement: document.querySelector('#f button'),
+        formData,
+      })
+      await intercepted(event)
+
+      expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+      expect(fetchMock.mock.calls[0][1].body).toBe(formData)
+    })
+
+    it.each<[string, Record<string, unknown>, string?, string?]>([
+      ['a link that has no data-hono-target', {}, 'data-hono-target="cart"'],
+      ['a target that has no frame', {}, 'data-hono-target="cart"', 'data-hono-target="none"'],
+      ['a hash change', { hashChange: true }],
+      ['a download', { downloadRequest: 'a.txt' }],
+      ['a navigation that cannot be intercepted', { canIntercept: false }],
+      [
+        'another origin',
+        { destination: { url: 'https://example.com/', getState: () => undefined } },
+      ],
+      ['a navigation that has no source element', { sourceElement: null }],
+    ])('does not intercept %s', (_, init, remove, replace = '') => {
+      mount(remove ? page.replace(remove, replace) : page)
+      const event = navigate({ sourceElement: document.querySelector('#next'), ...init })
+      expect(event.intercept).not.toHaveBeenCalled()
+    })
+
+    it('loads the frames that differ from the entry on back and forward', async () => {
+      mount(`
+        <hono-frame name="cart" src="/cart?p=2" data-loaded><p>page 2</p></hono-frame>
+        <hono-frame name="profile" src="/profile" data-loaded><p>me</p></hono-frame>
+      `)
+      fetchMock.mockResolvedValue(htmlResponse('<p>page 1</p>'))
+
+      const event = navigate({
+        navigationType: 'traverse',
+        destination: {
+          url: abs('/'),
+          getState: () => ({ hono: { cart: '/cart', profile: '/profile' } }),
+        },
+      })
+      await intercepted(event)
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(String(fetchMock.mock.calls[0][0])).toBe(abs('/cart'))
+      expect(document.querySelector('hono-frame[name=cart]')?.innerHTML).toBe('<p>page 1</p>')
+    })
+
+    it('does not intercept back and forward to an entry that has no frames', () => {
+      mount(page)
+      const event = navigate({ navigationType: 'traverse' })
+      expect(event.intercept).not.toHaveBeenCalled()
+    })
+  })
+})
