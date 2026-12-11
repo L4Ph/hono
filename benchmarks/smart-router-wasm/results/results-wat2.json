@@ -1,0 +1,94 @@
+[
+  {
+    "impl": "wat",
+    "composition": "static",
+    "count": 10,
+    "N": 200000,
+    "reps": 3,
+    "addMs": 0,
+    "buildMs": 1400.477,
+    "fin": 0,
+    "active": null,
+    "ns": 340.6,
+    "idNs": 158.4,
+    "sum": 181818,
+    "runs": [
+      456.4,
+      340.6,
+      296.4
+    ],
+    "memoryBytes": 131072,
+    "rssSetupMB": 11.8,
+    "rssBenchMB": 11.8,
+    "wallMs": 1889
+  },
+  {
+    "impl": "wat",
+    "composition": "static",
+    "count": 100,
+    "N": 200000,
+    "reps": 3,
+    "addMs": 0,
+    "buildMs": 613.391,
+    "fin": 0,
+    "active": null,
+    "ns": 275.4,
+    "idNs": 141.7,
+    "sum": 181820,
+    "runs": [
+      296.1,
+      275.4,
+      269.9
+    ],
+    "memoryBytes": 131072,
+    "rssSetupMB": 11.9,
+    "rssBenchMB": 11.9,
+    "wallMs": 951
+  },
+  {
+    "impl": "wat",
+    "composition": "static",
+    "count": 1000,
+    "N": 200000,
+    "reps": 3,
+    "addMs": 0,
+    "buildMs": 543.661,
+    "fin": 0,
+    "active": null,
+    "ns": 261.3,
+    "idNs": 133.6,
+    "sum": 181812,
+    "runs": [
+      271.3,
+      261.3,
+      245.1
+    ],
+    "memoryBytes": 131072,
+    "rssSetupMB": 13.7,
+    "rssBenchMB": 13.7,
+    "wallMs": 871
+  },
+  {
+    "impl": "wat",
+    "composition": "static",
+    "count": 10000,
+    "N": 20000,
+    "reps": 3,
+    "addMs": 0,
+    "buildMs": 603.722,
+    "fin": 0,
+    "active": null,
+    "ns": 469.9,
+    "idNs": 173.8,
+    "sum": 18170,
+    "runs": [
+      523.6,
+      469.9,
+      433.3
+    ],
+    "memoryBytes": 589824,
+    "rssSetupMB": 77,
+    "rssBenchMB": 77,
+    "wallMs": 860
+  }
+]

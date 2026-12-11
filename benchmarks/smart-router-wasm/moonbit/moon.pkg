@@ -1,0 +1,9 @@
+options(
+  link: {
+    "wasm-gc": {
+      "exports": ["add", "finalize", "route_match", "handler_count", "handler_id", "handler_param_count", "handler_param_name", "handler_param_value", "param_count", "param_name", "param_value"],
+      "use-js-builtin-string": true,
+      "imported-string-constants": "_",
+    },
+  },
+)
